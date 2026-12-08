@@ -11,7 +11,7 @@ import (
 //
 //	0x00 | varint length | varint message type | protobuf message
 //
-// The length covers the message type and the message itself. Encrypted
+// The length covers only the protobuf message, not the message type. Encrypted
 // connections (Noise) start their frames with a different preamble.
 const (
 	preamblePlain = 0x00
@@ -75,18 +75,21 @@ func readFrame(r *bufio.Reader) (frame, error) {
 	if size > MaxFrameSize {
 		return frame{}, fmt.Errorf("%w: frame of %d bytes exceeds limit %d", ErrMalformed, size, MaxFrameSize)
 	}
-	buf := make([]byte, size)
-	if _, err := io.ReadFull(r, buf); err != nil {
-		return frame{}, err
+	typ, err := readUvarint(r)
+	if err == io.EOF {
+		return frame{}, io.ErrUnexpectedEOF
 	}
-	typ, n, err := uvarint(buf)
 	if err != nil {
 		return frame{}, fmt.Errorf("%w: message type: %w", ErrMalformed, err)
 	}
 	if typ > maxMessageType {
 		return frame{}, fmt.Errorf("%w: message type %d", ErrMalformed, typ)
 	}
-	return frame{typ: int(typ), payload: buf[n:]}, nil
+	buf := make([]byte, size)
+	if _, err := io.ReadFull(r, buf); err != nil {
+		return frame{}, err
+	}
+	return frame{typ: int(typ), payload: buf}, nil
 }
 
 // maxMessageType bounds the message type so it fits an int on 32-bit builds.
@@ -95,7 +98,7 @@ const maxMessageType = 1<<31 - 1
 // appendFrame appends the frame for one message to dst.
 func appendFrame(dst []byte, typ int, payload []byte) []byte {
 	dst = append(dst, preamblePlain)
-	dst = appendUvarint(dst, uint64(len(payload)+uvarintLen(uint64(typ))))
+	dst = appendUvarint(dst, uint64(len(payload)))
 	dst = appendUvarint(dst, uint64(typ))
 	return append(dst, payload...)
 }

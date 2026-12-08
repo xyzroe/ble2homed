@@ -38,10 +38,10 @@ func mustHex(s string) []byte {
 // The frames below were produced by the protobuf classes of aioesphomeapi
 // (message bodies) with the framing of api.proto in front of them.
 var (
-	goldenHelloFrame = mustHex("00 16 01 0a 0f 62 6c 65 32 68 6f 6d 65 64 20 32 2e 30 2e 30 10 01 18 09")
+	goldenHelloFrame = mustHex("00 15 01 0a 0f 62 6c 65 32 68 6f 6d 65 64 20 32 2e 30 2e 30 10 01 18 09")
 	goldenHelloBody  = goldenHelloFrame[3:]
 
-	goldenRawAdvsFrame = mustHex("00 35 5d 0a 24 08 fe 96 f4 c2 93 98 29 10 85 01 18 01 22 15 02 01 06 03 03 e1 ff 0a ff a4 c1 38 5d 0b 7e 04 12 01 64 0d 10 0a 0c 08 b4 d1 b9 90 a2 03 22 03 02 01 04")
+	goldenRawAdvsFrame = mustHex("00 34 5d 0a 24 08 fe 96 f4 c2 93 98 29 10 85 01 18 01 22 15 02 01 06 03 03 e1 ff 0a ff a4 c1 38 5d 0b 7e 04 12 01 64 0d 10 0a 0c 08 b4 d1 b9 90 a2 03 22 03 02 01 04")
 )
 
 func TestReadFrame(t *testing.T) {
@@ -51,9 +51,9 @@ func TestReadFrame(t *testing.T) {
 		want frame
 	}{
 		{"hello", goldenHelloFrame, frame{typ: msgHelloRequest, payload: goldenHelloBody}},
-		{"ping", []byte{0x00, 0x01, 0x07}, frame{typ: msgPingRequest}},
+		{"ping", []byte{0x00, 0x00, 0x07}, frame{typ: msgPingRequest}},
 		{"raw ads", goldenRawAdvsFrame, frame{typ: msgBluetoothLERawAdvertisements, payload: goldenRawAdvsFrame[3:]}},
-		{"two byte type", []byte{0x00, 0x02, 0x81, 0x01}, frame{typ: 129}},
+		{"two byte type", []byte{0x00, 0x00, 0x81, 0x01}, frame{typ: 129}},
 	} {
 		f, err := readFrame(bufio.NewReader(bytes.NewReader(tc.in)))
 		if err != nil {
@@ -65,12 +65,12 @@ func TestReadFrame(t *testing.T) {
 	}
 }
 
-// A 128 byte frame is the first one with a two byte length varint.
+// A 128 byte message is the first one with a two byte length varint.
 func TestReadFrameTwoByteLength(t *testing.T) {
-	payload := bytes.Repeat([]byte{0xAB}, 127)
+	payload := bytes.Repeat([]byte{0xAB}, 128)
 	stream := appendFrame(nil, msgBluetoothLERawAdvertisements, payload)
-	if !bytes.Equal(stream[:3], []byte{0x00, 0x80, 0x01}) {
-		t.Fatalf("header = %x, want 00 80 01", stream[:3])
+	if !bytes.Equal(stream[:4], []byte{0x00, 0x80, 0x01, 0x5D}) {
+		t.Fatalf("header = %x, want 00 80 01 5d", stream[:4])
 	}
 	f, err := readFrame(bufio.NewReader(bytes.NewReader(stream)))
 	if err != nil || !bytes.Equal(f.payload, payload) {
@@ -81,7 +81,7 @@ func TestReadFrameTwoByteLength(t *testing.T) {
 // Bytes may arrive one at a time; the reader must not lose any.
 func TestReadFrameByteByByte(t *testing.T) {
 	stream := append(append([]byte{}, goldenHelloFrame...), goldenRawAdvsFrame...)
-	stream = append(stream, 0x00, 0x01, 0x08)
+	stream = append(stream, 0x00, 0x00, 0x08)
 	r := bufio.NewReader(iotest.OneByteReader(bytes.NewReader(stream)))
 	for i, want := range []int{msgHelloRequest, msgBluetoothLERawAdvertisements, msgPingResponse} {
 		f, err := readFrame(r)
@@ -101,13 +101,13 @@ func TestReadFrameErrors(t *testing.T) {
 	}{
 		"empty":             {nil, io.EOF},
 		"encrypted":         {[]byte{0x01, 0x00, 0x04}, ErrEncryptedTransport},
-		"bad preamble":      {[]byte{0x02, 0x01, 0x07}, ErrMalformed},
+		"bad preamble":      {[]byte{0x02, 0x00, 0x07}, ErrMalformed},
 		"truncated":         {[]byte{0x00, 0x10, 0x01, 0x0A}, io.ErrUnexpectedEOF},
 		"length not closed": {[]byte{0x00, 0x80}, io.ErrUnexpectedEOF},
 		"length too long":   {[]byte{0x00, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01}, ErrMalformed},
 		"over size limit":   {[]byte{0x00, 0x81, 0x80, 0x08, 0x07}, ErrMalformed}, // 131073 bytes
-		"no message type":   {[]byte{0x00, 0x00}, ErrMalformed},
-		"type not closed":   {[]byte{0x00, 0x01, 0x80}, ErrMalformed},
+		"no message type":   {[]byte{0x00, 0x00}, io.ErrUnexpectedEOF},
+		"type not closed":   {[]byte{0x00, 0x01, 0x80}, io.ErrUnexpectedEOF},
 		"type overflows":    {[]byte{0x00, 0x0A, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F}, ErrMalformed},
 	}
 	for name, tc := range cases {
@@ -120,7 +120,7 @@ func TestReadFrameErrors(t *testing.T) {
 
 // A frame of exactly MaxFrameSize is accepted.
 func TestReadFrameAtSizeLimit(t *testing.T) {
-	payload := make([]byte, MaxFrameSize-uvarintLen(msgBluetoothLERawAdvertisements))
+	payload := make([]byte, MaxFrameSize)
 	stream := appendFrame(nil, msgBluetoothLERawAdvertisements, payload)
 	f, err := readFrame(bufio.NewReader(bytes.NewReader(stream)))
 	if err != nil || f.typ != msgBluetoothLERawAdvertisements || len(f.payload) != len(payload) {
@@ -132,7 +132,7 @@ func TestAppendFrame(t *testing.T) {
 	if got := appendFrame(nil, msgHelloRequest, goldenHelloBody); !bytes.Equal(got, goldenHelloFrame) {
 		t.Errorf("appendFrame = %x, want %x", got, goldenHelloFrame)
 	}
-	if got := appendFrame(nil, msgPingResponse, nil); !bytes.Equal(got, []byte{0x00, 0x01, 0x08}) {
+	if got := appendFrame(nil, msgPingResponse, nil); !bytes.Equal(got, []byte{0x00, 0x00, 0x08}) {
 		t.Errorf("empty message = %x", got)
 	}
 }
