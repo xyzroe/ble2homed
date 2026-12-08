@@ -18,6 +18,7 @@ import (
 	"github.com/avaksru/ble2homed/internal/history"
 	"github.com/avaksru/ble2homed/internal/mqtt"
 	"github.com/avaksru/ble2homed/internal/parser"
+	"github.com/avaksru/ble2homed/internal/source"
 	"github.com/avaksru/ble2homed/internal/web"
 	"github.com/avaksru/ble2homed/pkg/types"
 	"github.com/rs/zerolog"
@@ -177,14 +178,14 @@ func run(ctx context.Context, cfg *types.Config) error {
 		}
 	}
 
-	// 6. Создаем BLE сканер
-	scanner, err := ble.NewScanner(&cfg.BLE, log.Logger)
+	// 6. Создаем источник реклам (локальный BLE адаптер)
+	src, err := ble.NewLocalSource(&cfg.BLE, log.Logger)
 	if err != nil {
 		return fmt.Errorf("failed to create BLE scanner: %w", err)
 	}
 
 	// Обработчик advertising данных
-	scanner.SetAdvertisementHandler(func(adv types.Advertisement) {
+	handleAdv := func(adv types.Advertisement) {
 		// Фильтр: если permitJoin = false, парсим только из базы известных устройств
 		if !publisher.ShouldProcessAdvertisement(adv.Addr) {
 			log.Debug().
@@ -245,13 +246,14 @@ func run(ctx context.Context, cfg *types.Config) error {
 		if exists {
 			hadiscovery.PublishDiscovery(device)
 		}
-	})
+	}
 
-	// Запускаем BLE сканер
-	if err := scanner.Start(ctx); err != nil {
+	// Запускаем BLE сканер и обработку реклам
+	if err := src.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start BLE scanner: %w", err)
 	}
-	defer scanner.Stop()
+	defer src.Stop()
+	go source.Run(ctx, src, log.Logger, handleAdv)
 
 	// 7. Запускаем веб-сервер
 	webServer := web.NewServer(&cfg.Web, publisher, log.Logger)

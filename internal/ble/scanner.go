@@ -86,7 +86,6 @@ type Scanner struct {
 	running        bool
 	cancel         context.CancelFunc
 	macCache       sync.Map                  // lock-free кэш нормализованных MAC-адресов
-	advPool        sync.Pool                 // пул объектов Advertisement
 	bytesPool      sync.Pool                 // пул байтовых буферов для manufacturer data
 	lastAdvTime    atomic.Pointer[time.Time] // время последнего пакета (lock-free)
 	lastDeviceTime *shardedTimeMap           // сегментированная карта дедубликации
@@ -123,11 +122,6 @@ func NewScanner(config *types.BLEConfig, logger zerolog.Logger) (*Scanner, error
 		lastDeviceTime: newShardedTimeMap(),
 		debugEnabled:   logger.GetLevel() <= zerolog.DebugLevel,
 		restartScan:    make(chan struct{}, 1),
-		advPool: sync.Pool{
-			New: func() interface{} {
-				return &types.Advertisement{}
-			},
-		},
 		bytesPool: sync.Pool{
 			New: func() interface{} {
 				buf := make([]byte, 0, 128)
@@ -322,14 +316,16 @@ func (s *Scanner) doScan(ctx context.Context) error {
 		}
 		s.lastDeviceTime.Set(addr, now)
 
-		// Получаем объект из пула
-		advPtr := s.advPool.Get().(*types.Advertisement)
-		adv := advPtr
-		adv.Addr = addr
-		adv.RSSI = int(scanResult.RSSI)
-		adv.Name = ""
-		adv.Manufacturer = adv.Manufacturer[:0]
-		adv.ServiceData = adv.ServiceData[:0]
+		// Новый объект на каждый пакет: реклама уходит в очередь источника и
+		// обрабатывается асинхронно, поэтому срезы нельзя переиспользовать.
+		adv := &types.Advertisement{
+			Addr: addr,
+			RSSI: int(scanResult.RSSI),
+			Time: now,
+		}
+		if scanResult.Address.IsRandom() {
+			adv.AddrType = types.AddrRandom
+		}
 
 		// Извлекаем имя устройства
 		if scanResult.LocalName() != "" {
@@ -393,9 +389,6 @@ func (s *Scanner) doScan(ctx context.Context) error {
 				handler(*adv)
 			}()
 		}
-
-		// Возвращаем объект в пул
-		s.advPool.Put(adv)
 	}
 
 	// Запускаем сканирование
