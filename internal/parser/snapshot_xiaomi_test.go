@@ -9,7 +9,9 @@ import (
 //
 // Раскладка кадра MiBeacon:
 //
-//	[frame control u16 LE][version: старший полубайт байта 2 | product id][frame counter]
+//	[frame control u16 LE][product id u16 LE][frame counter]
+//	(по спецификации version = frame control >> 12, т. е. старший полубайт байта 1;
+//	парсер берёт старший полубайт байта 2 — см. NOTE в TestSnapshotXiaomiEncrypted)
 //	[MAC 6 байт, если бит 4][capabilities 1 байт, если бит 5][объекты...]
 //
 // объект: [type u16 LE][len u8][data]; например температура 0x1004 -> 04 10 02 e4 00. Байты в таблице собраны по этой раскладке
@@ -185,12 +187,14 @@ func TestSnapshotXiaomiRejected(t *testing.T) {
 
 // Зашифрованные кадры.
 //
-// NOTE: current behaviour (probable bug): зашифрованные кадры всегда дают пустой результат.
+// NOTE: current behaviour (confirmed bug): зашифрованные кадры всегда дают пустой результат.
+// Источник: Bluetooth-Devices/xiaomi-ble parser.py (bindkey 12 байт -> AES-CCM с ключом
+// bindkey[0:6]+8d3d3c97+bindkey[6:]; bindkey 16 байт -> AES-CCM, tag 4 байта).
 //
-//   - для frame version <= 3 ключ собирается как bindkey[0:6] + 8D 3D 3C 97 +
-//     bindkey[6:] = 20 байт, что не является допустимой длиной ключа AES,
-//     поэтому aes.NewCipher всегда возвращает ошибку;
-//   - для version >= 4 расшифровка AES-CCM не реализована.
+//   - для version <= 3 xiaomi.go:221 требует 16-байтный bindkey, а затем склеивает
+//     bindkey[0:6] + 8D 3D 3C 97 + bindkey[6:] = 20 байт (схема рассчитана на 12-байтный
+//     ключ) — aes.NewCipher всегда возвращает ошибку;
+//   - для version >= 4 расшифровка AES-CCM не реализована (decryptNewPayload — заглушка).
 func TestSnapshotXiaomiEncrypted(t *testing.T) {
 	const key = "00112233445566778899aabbccddeeff" // 16 байт, hex
 	// frame control 0x0258: encrypted | MAC | event | binding; version 3, product 0x013b.
@@ -216,8 +220,9 @@ func TestSnapshotXiaomiEncrypted(t *testing.T) {
 		{"encrypted ciphertext truncated", "58 02 3b 01 2a 9c3e6a8d7cc4 0d10 06 1a95", key},         // synthetic vector
 		{"encrypted mac truncated", "58 02 3b 01 2a 9c3e6a8d7c 0d10 06 1a952bf9a63e deadbeef", key}, // synthetic vector
 		{"encrypted without event flag", "08 02 3b 01 2a 0d10 06 1a952bf9a63e deadbeef", key},       // synthetic vector
-		// NOTE: current behaviour: version берётся из старшего полубайта байта 2,
-		// поэтому version 0..2 тоже идут в «legacy» ветку с тем же результатом.
+		// NOTE: current behaviour (confirmed bug): version берётся из старшего полубайта байта 2
+		// (product id), а по спецификации — frctrl >> 12 (байт 1; xiaomi-ble parser.py).
+		// Здесь байт 2 = 0x0b -> «version 0» у парсера (legacy-ветка, тот же пустой результат).
 		{"version 0 encrypted", "58 02 0b 01 2a 0d10 06 1a952bf9a63e deadbeef", key}, // synthetic vector
 	}
 	for _, c := range cases {

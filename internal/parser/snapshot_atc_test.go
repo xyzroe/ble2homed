@@ -73,16 +73,18 @@ func TestSnapshotATCServiceData(t *testing.T) {
 		},
 		{"PVVX with trailing byte", pvvx15 + " ff", pvvxValues15}, // synthetic vector
 		{
-			// NOTE: current behaviour (probable bug): формат выбирается только по длине кадра,
-			// поэтому PVVX-пакет без последних двух байт читается как big-endian
-			// ATC1441 и даёт мусорные значения.
+			// NOTE: формат выбирается по длине кадра — так и задумано: по README
+			// pvvx/ATC_MiThermometer ATC1441 = 13 байт данных (AD size 16), PVVX custom =
+			// 15 байт (AD size 19). Обрезанный PVVX-кадр в эфире не встречается; тест
+			// лишь фиксирует, что он читается как ATC1441.
 			name: "PVVX truncated to 13 bytes is read as ATC1441",
 			hex:  pvvx13, // synthetic vector
 			want: misreadValues,
 		},
 		{
-			// NOTE: current behaviour (probable bug): кадр длины 14 байт не подходит ни под один
-			// формат, но публикует нулевые humidity/battery/voltage (без температуры).
+			// NOTE: current behaviour: кадр длины 14 байт не подходит ни под один формат,
+			// но публикует нулевые humidity/battery/voltage (без температуры). Слабость
+			// обработки некорректной длины; реальной прошивкой такой кадр не шлётся.
 			name: "PVVX truncated to 14 bytes publishes zeros",
 			hex:  pvvx14, // synthetic vector
 			want: zeroValues,
@@ -100,8 +102,8 @@ func TestSnapshotATCServiceData(t *testing.T) {
 }
 
 func TestSnapshotATCDispatch(t *testing.T) {
-	// NOTE: current behaviour (probable bug): и в manufacturer data, и в service data 0x181A
-	// формат определяется только по длине кадра.
+	// И в manufacturer data, и в service data 0x181A формат определяется по длине кадра
+	// (13 — ATC1441, 15 — PVVX custom; см. README pvvx/ATC_MiThermometer).
 	const atcCompany = "01 00" // company id 0x0001
 	cases := []struct {
 		name string

@@ -13,7 +13,11 @@ import (
 //	Weight Scale 0x181D (Mi Scale и совместимые): [flags u8][weight u16 LE];
 //	    бит 0 флагов — фунты (x0.01 lb -> кг), иначе килограммы (x0.005 кг)
 //	Body Composition 0x181B (Mi Body Composition Scale 2, XMTZC05HM), 13 байт:
-//	    [unit][ctrl][4 байта показаний датчиков][impedance u16 LE][weight u16 LE]
+//	    [ctrl0][ctrl1][год u16 LE][мес][день][час][мин][сек][impedance u16 LE][weight u16 LE]
+//
+// Раскладка и реальные пакеты (с работающих весов) согласуются с openScale /
+// smartscale_reader (mi_scale2.dart): ctrl0 bit0 — фунты, ctrl1 bit1 — импеданс,
+// bit5 — стабилизировано, bit7 — сняты, bit6 — цзини; кг = raw/200.
 
 var (
 	ws = from("Weight Scale")
@@ -42,7 +46,8 @@ func TestSnapshotWeightScale181D(t *testing.T) {
 		{"zero weight", "820000b20702180d1418", nil},
 		{"pounds", "016400", one("weight", ws(0.45, "kg", "weight"))},
 		{"3 bytes only", "000408", one("weight", ws(10.26, "kg", "weight"))}, // synthetic vector
-		// NOTE: current behaviour: шаг 0.005 кг округляется до сотых (0.005 -> 0.01).
+		// NOTE: шаг GATT 0.005 кг; результат округляется до сотых (0.005 -> 0.01).
+		// Реальные Mi Scale меряют с шагом 0.05/0.1 кг, так что округление ничего не теряет.
 		{"minimum step rounds to 0.01", "020100", one("weight", ws(0.01, "kg", "weight"))}, // synthetic vector
 		{"empty", "", nil},       // synthetic vector
 		{"1 byte", "02", nil},    // synthetic vector
@@ -75,11 +80,13 @@ func TestSnapshotBodyCompositionScale181B(t *testing.T) {
 		{"impedance 500 ohm", "0222e8070c050a1e00f401b036", weightImp(70.0, 500)},      // synthetic vector
 		{"pounds unit 0x03", "0320e8070c050a1e000000483c", weightImp(70.0, 0)},         // synthetic vector
 		{"kg unit 0x04", "0420e8070c050a1e000000b036", weightImp(70.0, 0)},             // synthetic vector
-		// NOTE: current behaviour: единица 0x02 (цзини) трактуется как килограммы.
-		{"jin unit 0x02 treated as kg", "0220e8070c050a1e000000b036", weightImp(70.0, 0)}, // synthetic vector
-		{"weight zero", "0222e8070c050a1e00f4010000", nil},                                // synthetic vector
-		{"12 bytes", "0222e8070c050a1e000000b0", nil},                                     // synthetic vector
-		{"14 bytes", "0222e8070c050a1e000000b03600", nil},                                 // synthetic vector
+		// Байт 0 = 0x02 — это килограммы, а не цзини: все реальные пакеты выше
+		// (весы в режиме кг) начинаются с 0x02. Цзини задаются битом 6 байта 1 (0x40),
+		// по openScale; такой пакет здесь не проверяется (реальных снимков нет).
+		{"unit byte 0x02 is kg", "0220e8070c050a1e000000b036", weightImp(70.0, 0)}, // synthetic vector
+		{"weight zero", "0222e8070c050a1e00f4010000", nil},                         // synthetic vector
+		{"12 bytes", "0222e8070c050a1e000000b0", nil},                              // synthetic vector
+		{"14 bytes", "0222e8070c050a1e000000b03600", nil},                          // synthetic vector
 		{"empty", "", nil}, // synthetic vector
 	}
 	for _, c := range cases {

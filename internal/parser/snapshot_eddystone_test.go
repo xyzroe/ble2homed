@@ -98,9 +98,11 @@ func TestSnapshotEddystone(t *testing.T) {
 			want: one("eddystone_tx_power", ed(int8(-18), "dBm", "tx_power")),
 		},
 		{
-			// NOTE: current behaviour (probable bug): температура TLM читается из байтов 2-3 кадра —
-			// это поле напряжения батареи (3000 мВ -> 11.71875 "°C"); само поле
-			// температуры (байты 4-5) не используется.
+			// NOTE: current behaviour (confirmed bug): по спецификации TLM
+			// (google/eddystone, eddystone-tlm/tlm-plain.md) байты: [0]=0x20, [1]=version,
+			// [2-3]=VBATT мВ BE, [4-5]=TEMP 8.8 signed, [6-9]=ADV_CNT, [10-13]=SEC_CNT.
+			// Парсер читает температуру из VBATT (3000 мВ -> 11.71875 "°C"), а поле
+			// TEMP (0x1014 = 16.08 °C) не использует; VBATT и счётчики не публикуются.
 			name: "tlm frame",
 			hex:  "20 00 0BB8 1014 00000000 00000000", // synthetic vector
 			want: one("eddystone_temp", ed(11.71875, "°C", "temp")),
@@ -116,9 +118,8 @@ func TestSnapshotEddystone(t *testing.T) {
 			want: one("eddystone_temp", ed(-0.390625, "°C", "temp")),
 		},
 		{
-			// NOTE: current behaviour: значение 0x8000 в поле напряжения батареи
-			// трактуется как «нет датчика» — результат пустой; напряжение и счётчики
-			// не публикуются никогда.
+			// NOTE: current behaviour (confirmed bug, то же): по спецификации 0x8000 —
+			// «нет датчика» для поля TEMP, а парсер проверяет его в поле VBATT.
 			name: "tlm frame battery voltage 0x8000",
 			hex:  "20 00 8000 1014 0000000F 00001337", // synthetic vector
 			want: nil,
@@ -157,9 +158,12 @@ func TestSnapshotEddystoneDispatch(t *testing.T) {
 	}{
 		{"uuid FEAA", shortAdv("FEAA", url), types.BLEConfig{}, want}, // synthetic vector
 		{"uuid feaa", shortAdv("feaa", url), types.BLEConfig{}, want}, // synthetic vector
-		// NOTE: current behaviour (probable bug): UUID сравнивается целиком (EqualFold "FEAA"), поэтому
-		// сервисные данные с 128-битным UUID вида "0000feaa-0000-1000-8000-00805f9b34fb"
-		// (форма, которую отдаёт сканер на базе tinygo.org/x/bluetooth) не распознаются.
+		// NOTE: current behaviour (confirmed bug): UUID сравнивается целиком (EqualFold "FEAA").
+		// Сканер кладёт в ServiceData.UUID sd.UUID.String() (internal/ble/scanner.go:358, :510),
+		// а tinygo.org/x/bluetooth v0.10.0 UUID.String() (uuid.go:155) всегда даёт 128-битную
+		// форму "0000feaa-0000-1000-8000-00805f9b34fb", поэтому Eddystone от реального
+		// сканера не разбирается. Остальные форматы (FE95, FCD2, 181A...) ищутся через
+		// strings.Contains и потому работают.
 		{"uuid scanner 128-bit form", serviceAdv("FEAA", url), types.BLEConfig{}, nil},    // synthetic vector
 		{"disabled", shortAdv("FEAA", url), types.BLEConfig{DisableEddystone: true}, nil}, // synthetic vector
 		{"empty data", shortAdv("FEAA", ""), types.BLEConfig{}, nil},                      // synthetic vector

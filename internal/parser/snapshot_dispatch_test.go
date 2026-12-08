@@ -123,10 +123,13 @@ func TestSnapshotDispatchGATTServiceData(t *testing.T) {
 		},
 		{"2A6E temperature characteristic", shortAdv("2A6E", "e400"), one("temp", gatt(22.8, "°C", "temp"))},     // synthetic vector
 		{"2A6F humidity characteristic", shortAdv("2A6F", "b80b"), one("humidity", gatt(30.0, "%", "humidity"))}, // synthetic vector
-		// NOTE: current behaviour: для 2A6D единица "Pa", хотя значение поделено на 10.
+		// GATT Pressure 0x2A6D — uint32 с разрешением 0.1 Па, так что 1234 -> 123.4 Pa верно.
 		{"2A6D pressure characteristic", shortAdv("2A6D", "d2040000"), one("pressure", gatt(123.4, "Pa", "pressure"))}, // synthetic vector
-		// NOTE: current behaviour (probable bug): характеристики GATT сравниваются с UUID целиком,
-		// поэтому в форме сканера ("00002a6e-0000-1000-8000-00805f9b34fb") не распознаются.
+		// NOTE: current behaviour: характеристики GATT сравниваются с UUID целиком, а сканер
+		// отдаёт 128-битную форму ("00002a6e-0000-1000-8000-00805f9b34fb", см.
+		// internal/ble/scanner.go:358 и tinygo bluetooth uuid.go:155), так что эта ветка
+		// для реального сканера недостижима. Насколько это важно — неопределённо:
+		// UUID характеристик (2A6x) в service data рекламы обычно не встречаются.
 		{"2A6E scanner 128-bit form", serviceAdv("2A6E", "e400"), nil},                                 // synthetic vector
 		{"2A6F scanner 128-bit form", serviceAdv("2A6F", "b80b"), nil},                                 // synthetic vector
 		{"2A6D scanner 128-bit form", serviceAdv("2A6D", "d2040000"), nil},                             // synthetic vector
