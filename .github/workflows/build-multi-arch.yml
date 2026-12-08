@@ -1,7 +1,7 @@
 # =============================================================================
 # CI - Build binaries for all platforms
 # =============================================================================
-# Workflow для сборки picoclaw под все поддерживаемые архитектуры.
+# Workflow для сборки ble2homed под все поддерживаемые архитектуры.
 # Поддерживает:
 #   - Автоматическую сборку при push/PR
 #   - Ручной запуск с выбором архитектуры
@@ -37,6 +37,7 @@ on:
           - arm64
           - riscv64
           - mips
+          - mipsle
           - mips64
           - ppc64le
           - s390x
@@ -68,10 +69,33 @@ env:
 # Матрица поддерживаемых платформ
 # =============================================================================
 # Каждая платформа описана как JSON-объект с goos, goarch и опционально goarm.
-# Артефакт именуется: picoclaw-{goos}-{goarch}[v{goarm}]
+# Архив именуется: ble2homed-{artifact_suffix}.tar.gz (внутри homed-ble, homed-ble.conf, homed-web/)
 # =============================================================================
 
 jobs:
+  # ===========================================================================
+  # Job: Test (go vet + go test)
+  # ===========================================================================
+  test:
+    name: go vet & go test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: go.sum
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test ./...
+
   # ===========================================================================
   # Job: Prepare Matrix
   # ===========================================================================
@@ -141,7 +165,8 @@ jobs:
             {"goos":"linux","goarch":"arm","goarm":"7","artifact_suffix":"linux-armv7"},
             {"goos":"linux","goarch":"arm64","artifact_suffix":"linux-arm64"},
             {"goos":"linux","goarch":"riscv64","artifact_suffix":"linux-riscv64"},
-            {"goos":"linux","goarch":"mips","artifact_suffix":"linux-mips"},
+            {"goos":"linux","goarch":"mips","gomips":"softfloat","artifact_suffix":"linux-mips"},
+            {"goos":"linux","goarch":"mipsle","gomips":"softfloat","artifact_suffix":"linux-mipsle"},
             {"goos":"linux","goarch":"mips64","artifact_suffix":"linux-mips64"},
             {"goos":"linux","goarch":"ppc64le","artifact_suffix":"linux-ppc64le"},
             {"goos":"linux","goarch":"s390x","artifact_suffix":"linux-s390x"}
@@ -166,7 +191,7 @@ jobs:
   # ===========================================================================
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}${{ matrix.goarm && format('v{0}', matrix.goarm) || '' }}
-    needs: prepare
+    needs: [prepare, test]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -195,6 +220,7 @@ jobs:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
           GOARM: ${{ matrix.goarm || '' }}
+          GOMIPS: ${{ matrix.gomips || '' }}
         run: |
           VERSION="${{ needs.prepare.outputs.version }}"
 
@@ -205,6 +231,7 @@ jobs:
           echo "  GOOS:       ${GOOS}"
           echo "  GOARCH:     ${GOARCH}"
           echo "  GOARM:      ${GOARM:-<not set>}"
+          echo "  GOMIPS:     ${GOMIPS:-<not set>}"
           echo "  Version:    ${VERSION}"
           echo "  Output:     ${OUTPUT_NAME}"
           echo "::endgroup::"
@@ -244,7 +271,7 @@ jobs:
         if: needs.prepare.outputs.should_upload == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: artifact-${{ matrix.artifact_suffix }}
+          name: ble2homed-${{ matrix.artifact_suffix }}
           path: |
             ble2homed-${{ matrix.artifact_suffix }}.tar.gz
           retention-days: 30
@@ -285,7 +312,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: artifact-*
+          pattern: ble2homed-*
 
       - name: Prepare release files
         run: |
@@ -316,15 +343,16 @@ jobs:
 
             | Platform | Architecture |
             |----------|-------------|
-            | Linux | amd64, armv7, arm64, riscv64, mips, mips64, ppc64le, s390x |
+            | Linux | amd64, armv7, arm64, riscv64, mips (softfloat), mipsle (softfloat), mips64, ppc64le, s390x |
 
 
             ### Installation
 
             ```bash
             # Download and extract (example for linux-amd64)
+            # archive contains: homed-ble (binary), homed-ble.conf, homed-web/
             tar xzf ble2homed-linux-amd64.tar.gz
-            sudo install -m 755 ble2homed-linux-amd64 /usr/local/bin/ble2homed
+            sudo install -m 755 homed-ble /usr/local/bin/homed-ble
             ```
           files: |
             release-files/*
@@ -360,7 +388,7 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           path: artifacts
-          pattern: artifact-*
+          pattern: ble2homed-*
 
       - name: Prepare release files
         run: |
