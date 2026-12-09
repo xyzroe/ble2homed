@@ -228,6 +228,7 @@ type Device struct {
 	MAC          string                 `json:"mac"`
 	Name         string                 `json:"name,omitempty"`
 	RSSI         int                    `json:"rssi"`
+	Source       string                 `json:"source,omitempty"` // ID of the source that reports the device best
 	LastSeen     time.Time              `json:"last_seen"`
 	Online       bool                   `json:"online"`
 	Battery      *int                   `json:"battery,omitempty"`
@@ -334,6 +335,35 @@ type BleStatus struct {
 	PermitJoin bool              `json:"permitJoin"`
 	Timestamp  int64             `json:"timestamp"`
 	Version    string            `json:"version"`
+	// Sources lists the advertisement sources (local adapter, proxies).
+	Sources []SourceStatus `json:"sources,omitempty"`
+}
+
+// Advertisement source types reported in SourceStatus.Type.
+const (
+	SourceTypeLocal   = "local"
+	SourceTypeESPHome = "esphome"
+)
+
+// SourceStatus describes one advertisement source in status/ble.
+type SourceStatus struct {
+	ID     string `json:"id"`
+	Type   string `json:"type"`           // SourceTypeLocal or SourceTypeESPHome
+	Online bool   `json:"online"`         // connected (proxy) or scanning (adapter)
+	Host   string `json:"host,omitempty"` // proxy address
+	// Name, Version, Model and FeatureFlags come from the proxy's DeviceInfo.
+	Name         string `json:"name,omitempty"`
+	Version      string `json:"version,omitempty"`
+	Model        string `json:"model,omitempty"`
+	FeatureFlags uint32 `json:"featureFlags,omitempty"`
+	Encrypted    bool   `json:"encrypted,omitempty"` // Noise transport
+	// Rate is the number of advertisements per second received from the
+	// source over the last measurement interval, before deduplication.
+	Rate      float64 `json:"rate"`
+	Total     uint64  `json:"total"`              // advertisements received since start
+	LastSeen  int64   `json:"lastSeen,omitempty"` // Unix time of the last advertisement
+	Since     int64   `json:"since,omitempty"`    // Unix time of the last state change
+	LastError string  `json:"lastError,omitempty"`
 }
 
 type ExposeCommon struct {
@@ -448,6 +478,9 @@ func (d *Device) GetFDFlat() map[string]interface{} {
 	result := make(map[string]interface{})
 	result["rssi"] = d.RSSI
 	result["last"] = d.LastSeen.Unix()
+	if d.Source != "" {
+		result["source"] = d.Source
+	}
 
 	if d.Battery != nil {
 		result["battery"] = *d.Battery

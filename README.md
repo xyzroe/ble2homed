@@ -142,7 +142,7 @@ encryption. The proxy must report the raw advertisements feature flag.
 
 - `host` (required) — IP address or host name of the proxy.
 - `port` — native API port, default `6053`.
-- `name` — source ID used in logs; defaults to the name the device reports.
+- `name` — source ID used in logs, in the `source` field of devices and in `status/ble`; defaults to the name the device reports.
 - `keepalive` — ping interval in seconds (5-3600, default 20).
 - `passive_scan` — keep the proxy scanner passive instead of requesting active scanning.
 - `key` — the encryption key of the device (the `key` under `api.encryption` in its
@@ -157,6 +157,56 @@ encryption. The proxy must report the raw advertisements feature flag.
   warning and continues with the proxies.
 
 All sources run in parallel; an unreachable proxy is retried with backoff (2 s up to 5 min).
+
+### Several sources: local adapter plus proxies, or proxies only
+
+Two setups are supported:
+
+- **Local adapter + proxies** — a router with a built-in Bluetooth adapter and any
+  number of proxies. Leave `ble.enabled` out (or set it to `true`) and list the
+  proxies in `sources`. The adapter is a source like the proxies, with the ID `local`.
+- **Proxies only** — a host without Bluetooth. Set `"ble": {"enabled": false}`:
+  the adapter is not opened at all (no BlueZ/D-Bus access, no scanner errors).
+  Without the key, a missing adapter is logged once as a warning and the proxies
+  are used.
+
+Every source connects and reconnects on its own; a proxy that stays unreachable is
+logged once and then retried quietly.
+
+When several sources hear the same device:
+
+- **Deduplication** — the same advertisement (same MAC and the same manufacturer
+  and service data) received by several sources, or repeated by one source,
+  within 2 s is processed once.
+- **Best source** — each device is attributed to the source that hears it best,
+  by a moving average of the RSSI. Another source has to be better by more than
+  6 dB to take over, so a device between two proxies does not flap; a source that
+  has not heard the device for 30 s no longer counts.
+
+The device topics carry the result in addition to the existing fields:
+
+- `fd/ble/<device>` — `rssi` and `source` (ID of the best source);
+- `device/ble/<device>` — `{"lastSeen":…,"status":"online","rssi":-71,"source":"kitchen"}`.
+
+`status/ble` gets a `sources` list, published when a source goes online or
+offline and refreshed every minute:
+
+```json
+"sources": [
+  {"id": "local", "type": "local", "online": true, "name": "hci0",
+   "rate": 10.7, "total": 543, "lastSeen": 1796794467, "since": 1796794408},
+  {"id": "kitchen", "type": "esphome", "online": true, "host": "192.168.1.50:6053",
+   "name": "xzg-dfc7", "version": "2026.5.1", "model": "XZG", "featureFlags": 127,
+   "rate": 13, "total": 709, "lastSeen": 1796794467, "since": 1796794408},
+  {"id": "bedroom", "type": "esphome", "online": false, "host": "192.168.1.51:6053",
+   "encrypted": true, "rate": 0, "total": 0, "since": 1796794411,
+   "lastError": "connect: dial tcp 192.168.1.51:6053: connect: no route to host"}
+]
+```
+
+`rate` is advertisements per second received from the source before
+deduplication, `total` the count since start, `lastSeen` and `since` (last state
+change) are Unix times.
 
 ### Интервалы BLE-сканирования
 

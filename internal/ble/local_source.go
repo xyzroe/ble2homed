@@ -3,6 +3,8 @@ package ble
 import (
 	"context"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/avaksru/ble2homed/pkg/types"
 	"github.com/rs/zerolog"
@@ -27,6 +29,7 @@ type LocalSource struct {
 	mu      sync.RWMutex // защищает closed от гонки колбэка и Stop
 	closed  bool
 	stopped sync.Once
+	since   atomic.Int64 // время запуска, Unix
 }
 
 // NewLocalSource включает адаптер и создаёт источник.
@@ -55,7 +58,23 @@ func (l *LocalSource) Advertisements() <-chan types.Advertisement { return l.ch 
 // Start запускает сканирование.
 func (l *LocalSource) Start(ctx context.Context) error {
 	l.scanner.SetAdvertisementHandler(func(adv types.Advertisement) { l.push(ctx, adv) })
+	l.since.Store(time.Now().Unix())
 	return l.scanner.Start(ctx)
+}
+
+// Status — состояние адаптера для status/ble (реализует source.StatusReporter).
+func (l *LocalSource) Status() types.SourceStatus {
+	st := types.SourceStatus{
+		ID:        LocalSourceID,
+		Type:      types.SourceTypeLocal,
+		Online:    l.scanner.IsRunning(),
+		LastError: l.scanner.LastError(),
+		Since:     l.since.Load(),
+	}
+	if l.scanner.config != nil {
+		st.Name = l.scanner.config.Adapter
+	}
+	return st
 }
 
 // push кладёт рекламу в канал; ждёт место в буфере, пока источник не
