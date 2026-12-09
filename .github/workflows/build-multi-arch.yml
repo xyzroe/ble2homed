@@ -449,15 +449,20 @@ jobs:
           pattern: ble2homed-*
 
       - name: Prepare release files
+        env:
+          TAG: ${{ steps.release-info.outputs.tag }}
         run: |
           scripts/release-assets.sh artifacts release-files > sizes.md
           {
-            echo "## ble2homed ${{ steps.release-info.outputs.tag }}"
+            echo "## ble2homed ${TAG}"
             echo
             echo "Linux builds: amd64, armv7, arm64, riscv64, mips (softfloat), mipsle (softfloat), mips64, ppc64le, s390x."
             echo "OpenWrt packages (.ipk for opkg, .apk for OpenWrt 25.12+) and Debian packages (.deb, amd64/arm64/armhf) hold the same binaries."
-            echo "Installation: see the README (\`install.sh\`, \`opkg install\`, \`apk add --allow-untrusted\`, \`apt install ./homed-ble_*.deb\`)."
             echo "Verify downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`."
+            echo
+            echo "Install it with \`install.sh\` (as root): \`curl -fsSL ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | sh -s -- --repo ${GITHUB_REPOSITORY} --version ${TAG}\`"
+            echo
+            cat scripts/release-choose.md
             echo
             echo "### Sizes"
             echo
@@ -526,8 +531,9 @@ jobs:
             echo "- Version: \`${VERSION}\` (\`homed-ble -version\`), packages \`${PKG_VERSION}\`"
             echo "- Checksums: \`SHA256SUMS\` (\`sha256sum -c SHA256SUMS --ignore-missing\`)"
             echo
-            echo "Install it with \`install.sh\` (as root): \`curl -fsSL ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/raw/${GITHUB_SHA}/install.sh | sh -s -- --repo ${GITHUB_REPOSITORY} --version ${TAG}\`,"
-            echo "or download the \`.ipk\` matching \`opkg print-architecture\` (OpenWrt 25.12+: the \`.apk\` matching \`cat /etc/apk/arch\`) / the \`.deb\` for your system."
+            echo "Install it with \`install.sh\` (as root): \`curl -fsSL ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/install.sh | sh -s -- --repo ${GITHUB_REPOSITORY} --version ${TAG}\`"
+            echo
+            cat scripts/release-choose.md
             echo
             echo "### Sizes"
             echo

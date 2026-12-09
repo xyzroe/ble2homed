@@ -11,7 +11,7 @@
 #   --force             install even if homed-ble is installed as an .ipk/.deb package
 #
 # Examples:
-#   curl -fsSL https://raw.githubusercontent.com/avaksru/ble2homed/master/install.sh | sh
+#   curl -fsSL https://github.com/avaksru/ble2homed/releases/latest/download/install.sh | sh
 #   curl -fsSL .../install.sh | sh -s -- --version nightly
 #   sh install.sh uninstall
 #
