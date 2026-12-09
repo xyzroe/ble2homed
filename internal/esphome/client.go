@@ -19,24 +19,76 @@ const (
 // ErrDisconnectedByDevice is returned when the device asks to close the connection.
 var ErrDisconnectedByDevice = errors.New("esphome: device requested disconnect")
 
-// client is one plaintext connection to a native API endpoint. Reads are done
-// by a single goroutine; writes are serialized by a mutex so that keep-alive
-// pings and pong replies never interleave.
+// transport is the framing of one connection: the plaintext native API or
+// the Noise-encrypted one. Messages are written whole, so that each frame
+// reaches the device in one piece.
+type transport interface {
+	// read decodes one message frame.
+	read(r *bufio.Reader) (frame, error)
+	// encode returns the wire form of one message.
+	encode(typ int, payload []byte) ([]byte, error)
+}
+
+// plainTransport is the framing of api.proto: a zero byte, the varint length
+// of the message, its varint type and the message itself.
+type plainTransport struct{}
+
+func (plainTransport) read(r *bufio.Reader) (frame, error) {
+	f, err := readFrame(r)
+	if !errors.Is(err, ErrEncryptedTransport) {
+		return f, err
+	}
+	return frame{}, encryptedRefusal(r)
+}
+
+// encryptedRefusal explains the frame of a device that requires encryption:
+// it rejects the plaintext connection with a handshake frame whose reason
+// names the problem, and closes the connection.
+func encryptedRefusal(r *bufio.Reader) error {
+	// readFrame consumed the indicator of the frame.
+	payload, err := readNoisePayload(r, maxNoiseHandshakeFrame)
+	if err != nil || len(payload) == 0 || payload[0] != handshakeReject {
+		return fmt.Errorf("%w: device rejected the plaintext connection", ErrEncryptedTransport)
+	}
+	return fmt.Errorf("%w: device rejected the plaintext connection (%s)", ErrEncryptedTransport, printable(payload[1:]))
+}
+
+func (plainTransport) encode(typ int, payload []byte) ([]byte, error) {
+	return appendFrame(make([]byte, 0, len(payload)+16), typ, payload), nil
+}
+
+// client is one connection to a native API endpoint, plaintext or
+// encrypted. Reads are done by a single goroutine; writes are serialized by
+// a mutex so that keep-alive pings and pong replies never interleave.
 type client struct {
 	conn net.Conn
 	r    *bufio.Reader
 	wmu  sync.Mutex
+	tr   transport
 }
 
 func newClient(conn net.Conn) *client {
-	return &client{conn: conn, r: bufio.NewReaderSize(conn, 8192)}
+	return &client{conn: conn, r: bufio.NewReaderSize(conn, 8192), tr: plainTransport{}}
 }
 
 // send writes one message frame.
 func (c *client) send(typ int, payload []byte) error {
-	buf := appendFrame(make([]byte, 0, len(payload)+16), typ, payload)
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
+	return c.writeMsg(typ, payload)
+}
+
+// writeMsg encodes and writes one message. The caller holds wmu.
+func (c *client) writeMsg(typ int, payload []byte) error {
+	buf, err := c.tr.encode(typ, payload)
+	if err != nil {
+		return err
+	}
+	return c.writeRaw(buf)
+}
+
+// writeRaw writes one block to the connection. The caller holds wmu.
+func (c *client) writeRaw(buf []byte) error {
 	if err := c.conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
 		return err
 	}
@@ -46,7 +98,21 @@ func (c *client) send(typ int, payload []byte) error {
 
 // read reads one message frame.
 func (c *client) read() (frame, error) {
-	return readFrame(c.r)
+	return c.tr.read(c.r)
+}
+
+// encrypt switches the connection to the Noise-encrypted transport by
+// running the handshake; the messages that follow are encrypted. key is the
+// 32-byte pre-shared key of the device.
+func (c *client) encrypt(key []byte) (serverHello, error) {
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	tr, hello, err := startNoise(c.r, c.writeRaw, key)
+	if err != nil {
+		return hello, err
+	}
+	c.tr = tr
+	return hello, nil
 }
 
 // Close closes the connection; further reads fail and sends return an error.
