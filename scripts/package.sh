@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build OpenWrt .ipk and Debian .deb packages of homed-ble for one build target.
+# Build OpenWrt .ipk/.apk and Debian .deb packages of homed-ble for one build target.
 #
 #   scripts/package.sh <artifact-suffix> <binary> <version> <out-dir>
 #
@@ -8,12 +8,15 @@
 #   binary           the cross-compiled homed-ble binary
 #   version          package version, must start with a digit (e.g. 2.1.0 or
 #                    2.0.0+nightly20261209.1530.abc1234)
-#   out-dir          where homed-ble_<version>_<arch>.{ipk,deb} are written
+#   out-dir          where homed-ble_<version>_<arch>.{ipk,apk,deb} are written
 #
-# The packages hold the same binary; one .ipk is written for every opkg
-# architecture name the binary runs on (opkg only installs packages whose
-# Architecture matches `opkg print-architecture`). Run from the repository root;
-# needs Go (tools/mkpkg).
+# The packages hold the same binary; one .ipk and one .apk are written for every
+# OpenWrt architecture name the binary runs on (opkg and apk only install
+# packages whose arch matches `opkg print-architecture` / /etc/apk/arch).
+# Run from the repository root; needs Go (tools/mkpkg). The .apk packages
+# (OpenWrt 25.12+, apk-tools v3) are built with `apk mkpkg` when $APK points to
+# an apk-tools 3.x binary (e.g. apk.static from Alpine's apk-tools-static);
+# without $APK they are skipped.
 set -eu
 
 if [ "$#" -ne 4 ]; then
@@ -87,6 +90,33 @@ for arch in $IPK_ARCHS; do
 		-out "$OUT/${NAME}_${VERSION}_${arch}.ipk"
 	echo "$OUT/${NAME}_${VERSION}_${arch}.ipk"
 done
+
+# apk version: no '+' allowed; 2.0.0+nightly202612091530.abc1234 becomes
+# 2.0.0_git202612091530 (a post-release suffix, sorts after 2.0.0 and before
+# 2.0.1), 2.1.0-rc1 becomes 2.1.0_rc1.
+apk_version() {
+	printf '%s\n' "$1" | sed -e 's/+[a-z]*\([0-9]*\).*$/_git\1/' -e 's/-\(alpha\|beta\|rc\|pre\)/_\1/'
+}
+
+if [ -n "${APK:-}" ]; then
+	AVERSION=$(apk_version "$VERSION")
+	# OpenWrt keeps the conffile list here (sysupgrade, apk-new handling).
+	mkdir -p "$TMP/ipk/lib/apk/packages"
+	echo "$CONF" > "$TMP/ipk/lib/apk/packages/$NAME.conffiles"
+	for arch in $IPK_ARCHS; do
+		"$APK" mkpkg --files "$TMP/ipk" \
+			--info "name:$NAME" --info "version:$AVERSION" --info "arch:$arch" \
+			--info "description:$DESC" --info "url:$HOMEPAGE" --info "origin:$NAME" \
+			--script "post-install:$ROOT/packaging/openwrt/postinst" \
+			--script "post-upgrade:$ROOT/packaging/openwrt/postinst" \
+			--script "pre-deinstall:$ROOT/packaging/openwrt/prerm" \
+			--script "post-deinstall:$ROOT/packaging/openwrt/postrm" \
+			--output "$OUT/${NAME}_${AVERSION}_${arch}.apk"
+		echo "$OUT/${NAME}_${AVERSION}_${arch}.apk"
+	done
+else
+	echo "package.sh: \$APK not set, skipping .apk packages" >&2
+fi
 
 if [ -n "$DEB_ARCH" ]; then
 	stage "$TMP/deb"
