@@ -54,7 +54,7 @@ logread -e homed-ble            # журнал
 opkg remove homed-ble           # изменённая конфигурация сохраняется
 ```
 
-Пакеты собраны для `x86_64`, `aarch64_generic`, `aarch64_cortex-a53`, `aarch64_cortex-a72`, `aarch64_cortex-a76`, `arm_cortex-a5`, `arm_cortex-a7`, `arm_cortex-a8`, `arm_cortex-a9`, `arm_cortex-a15` (ARMv7 с VFP), `mips_24kc`, `mips_mips32`, `mipsel_24kc`, `mipsel_74kc`, `mipsel_mips32`. Они собираются в CI без OpenWrt SDK (`tools/mkpkg`) и работают с opkg (OpenWrt до 24.10; для 25.12+ см. [.apk](#openwrt-2512-apk)). Для остальных целей используйте `install.sh` или архив. При обновлении изменённый `/etc/homed/homed-ble.conf` сохраняется, новый default кладётся рядом как `homed-ble.conf-opkg`.
+Пакеты собраны для `x86_64`, `aarch64_generic`, `aarch64_cortex-a53`, `aarch64_cortex-a72`, `aarch64_cortex-a76`, `arm_cortex-a5_vfpv4`, `arm_cortex-a7_neon-vfpv4`, `arm_cortex-a7_vfpv4`, `arm_cortex-a8_vfpv3`, `arm_cortex-a9_neon`, `arm_cortex-a9_vfpv3-d16`, `arm_cortex-a15_neon-vfpv4`, `mips_24kc`, `mips_mips32`, `mipsel_24kc`, `mipsel_74kc`, `mipsel_mips32`. Они собираются в CI без OpenWrt SDK (`tools/mkpkg`) и работают с opkg (OpenWrt до 24.10; для 25.12+ см. [.apk](#openwrt-2512-apk)). Для остальных целей используйте `install.sh` или архив. При обновлении изменённый `/etc/homed/homed-ble.conf` сохраняется, новый default кладётся рядом как `homed-ble.conf-opkg`.
 
 ### OpenWrt 25.12+ (.apk)
 
@@ -134,7 +134,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -trimpath -ldfl
 |---|---|
 | `mqtt_host` | адрес брокера, например `tcp://127.0.0.1:1883`; имеет приоритет над `mqtt.broker` |
 | `mqtt` | авторизация и сессия: `username`, `password`, `client_id`, `qos` (см. ниже) |
-| `mqtt_prefix` | префикс топиков, по умолчанию `homed` |
+| `mqtt_prefix` | префикс топиков HOMEd (`homed`); задавайте явно: без него часть топиков публикуется с другим префиксом |
 | `ble.enabled` | локальный адаптер: `false` выключает; без ключа адаптер включён |
 | `ble.scan_interval`, `ble.restart_pause` | интервалы сканирования, в секундах (см. ниже) |
 | `ble.filter_macs`, `ble.itag_names` | обрабатывать только перечисленные MAC-адреса; имена, по которым устройство распознаётся как брелок iTAG (по умолчанию `["iTAG"]`) |
@@ -143,9 +143,11 @@ CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -trimpath -ldfl
 | `discovery` | автообнаружение прокси по mDNS (см. ниже) |
 | `only_known_devices`, `database_path` | публиковать только устройства из базы (по умолчанию `true`; новые добавляются через permitJoin); файл базы, по умолчанию `/opt/homed-ble/database.json` |
 | `log` | `level` (`debug`, `info`, `warn`, `error`, по умолчанию `info`), `file_path` (пусто — только консоль), `max_size` (МБ), `max_backups`, `max_age` (дни), `compress` |
-| `web` | собственный веб интерфейс: `enabled` (по умолчанию `false`), `port` |
+| `presence_timeout` | через сколько секунд без рекламных пакетов устройство считается offline; `0` или без ключа — не проверяется (для отдельного устройства из базы может быть задан свой) |
+| `web` | собственный веб интерфейс: `enabled` (по умолчанию `false`), `port` (по умолчанию `8090`) |
 | `history` | `enabled`, `intervals` (по умолчанию `1m`, `10m`, `1h`, `24h`, `7d`) |
 | `homeassistant` | обнаружение в Home Assistant: `enabled` (по умолчанию `false`), `prefix` (`homeassistant`), `status` (`homeassistant/status`) |
+| `retain`, `mqtt_format_json` | есть в примере, но текущим кодом не читаются |
 
 ### Авторизация в MQTT-брокере
 
@@ -177,7 +179,7 @@ topic readwrite homed/#
 
 Если включён `per_listener_settings true`, `password_file` и `acl_file` должны быть заданы внутри listener'а, к которому подключается `ble2homed`.
 
-MQTT-клиент использует постоянную сессию (`SetCleanSession(false)`). Поэтому `client_id` должен быть уникальным для каждой системы: при одинаковом ID (по умолчанию `ble2homed`) брокер разрывает предыдущее соединение, публикует LWT `homed/service/ble = offline` и подписка может не восстановиться. При проблеме `Session taken over` очистите persistent-сессию mosquitto или перезапустите брокера.
+MQTT-клиент использует постоянную сессию (`SetCleanSession(false)`). Поэтому `client_id` должен быть уникальным для каждой системы: при одинаковом ID (по умолчанию `ble2homed`) брокер разрывает предыдущее соединение, публикует LWT `homed/service/ble = offline` и подписка может не восстановиться. При проблеме `Session taken over` очистите persistent-сессию mosquitto или перезапустите брокер.
 
 ### Интервалы BLE-сканирования
 
@@ -254,7 +256,7 @@ mDNS-клиент — [hashicorp/mdns](https://github.com/hashicorp/mdns): avahi
 Поддерживаются две схемы:
 
 - **Локальный адаптер + прокси** — роутер со встроенным Bluetooth-адаптером и любое число прокси. Не задавайте `ble.enabled` (или оставьте `true`) и перечислите прокси в `sources`. Адаптер — такой же источник, как прокси, с ID `local`.
-- **Только прокси** — хост без Bluetooth. Задайте `"ble": {"enabled": false}`: адаптер вообще не открывается (нет обращений к BlueZ/D-Bus и ошибок сканера). Без ключа отсутствие адаптера один раз пишется в журнал как предупреждение, и используются прокси.
+- **Только прокси** — хост без Bluetooth. Задайте `"ble": {"enabled": false}`: адаптер вообще не открывается (нет обращений к BlueZ/D-Bus и ошибок сканера). Если `ble.enabled` не задан, а адаптера нет, это один раз пишется в журнал как предупреждение, и работают только прокси.
 
 Каждый источник подключается и переподключается самостоятельно. Когда одно устройство слышат несколько источников:
 
