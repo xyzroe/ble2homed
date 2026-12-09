@@ -158,6 +158,69 @@ encryption. The proxy must report the raw advertisements feature flag.
 
 All sources run in parallel; an unreachable proxy is retried with backoff (2 s up to 5 min).
 
+### Automatic discovery of proxies (mDNS)
+
+Instead of (or in addition to) listing proxies in `sources`, ble2homed can find
+them on the local network: ESPHome devices announce themselves over mDNS as
+`_esphomelib._tcp`. Discovery is off by default; turn it on with:
+
+```json
+"discovery": {
+  "mdns": true,
+  "interfaces": ["br-lan"],
+  "interval": 60,
+  "forget_after": 3600,
+  "include": ["xzg-*", "bt-proxy-*"],
+  "exclude": ["*-test"],
+  "keys": {"living-room-proxy": "BASE64_ENCRYPTION_KEY_OF_THE_DEVICE"},
+  "passive_scan": false,
+  "keepalive": 20
+}
+```
+
+- `mdns` — turn discovery on.
+- `interfaces` — network interfaces the query is sent on (on OpenWrt usually
+  `br-lan`); empty means the interface the system picks for multicast. Only IPv4 is used.
+- `interval` — seconds between queries (at least 10, default 60).
+- `forget_after` — seconds after which the source of a device that is offline
+  and no longer answers mDNS is removed (default 3600; `-1` keeps it until restart).
+- `include` / `exclude` — shell patterns (`*`, `?`, `[...]`, case-insensitive)
+  matched against the mDNS name of the device; with `include` set only matching
+  devices are used, `exclude` always wins.
+- `keys` — API encryption keys (base64) by mDNS name, friendly name or MAC address
+  of the device (`"aa:bb:cc:dd:ee:ff"` or `"aabbccddeeff"`). Keys are never logged.
+- `passive_scan`, `keepalive` — as for a configured source, applied to every
+  discovered one.
+
+Every device that answers becomes a source with `"discovered": true` in
+`status/ble`; the ID is its mDNS name (for example `xzg-210f`), the address and
+port come from the mDNS answer. How it behaves:
+
+- **Configured proxies are not duplicated.** A device whose address, host name,
+  source ID or MAC address matches an entry of `sources` is left to that entry.
+- **Not every ESPHome device is a Bluetooth proxy.** The device is connected once;
+  if its `DeviceInfo` does not report the raw advertisements feature, the source
+  stays in the list, offline with `not a Bluetooth proxy`, and the device is not
+  connected again (until its firmware version changes or ble2homed restarts).
+  Use `include`/`exclude` to keep such devices out of the list.
+- **Encryption.** A device that announces `api_encryption` and has no entry in
+  `keys` is not connected at all; its source is offline with
+  `no key: the device uses API encryption; add its key to discovery.keys`.
+  The same happens when a device without a key turns out to require encryption.
+- **A device that goes away** keeps its source: it is shown offline and reconnects
+  on its own when the device is back. Only after `forget_after` without an mDNS
+  answer while offline is it removed.
+- **A new address** (DHCP) is followed: once the source is offline and the device
+  answers from another address, the source is recreated there with the same ID.
+
+The mDNS client is [hashicorp/mdns](https://github.com/hashicorp/mdns); it does
+not need avahi or umdns on the host, but the firewall must let multicast UDP
+port 5353 in on the chosen interface (the default `lan` zone of OpenWrt accepts it;
+no firewall change was needed on the test router).
+It adds about 0.65 MB to a stripped linux/mipsle binary.
+
+The homed-web **Sources** page marks discovered sources with `auto` next to the type.
+
 ### Several sources: local adapter plus proxies, or proxies only
 
 Two setups are supported:
