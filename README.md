@@ -126,9 +126,8 @@ topic readwrite homed/#
 ### ESPHome Bluetooth proxies
 
 Besides the local adapter, ble2homed can receive raw advertisements from ESPHome
-Bluetooth proxies over the native API (TCP port 6053). Only plaintext connections
-are supported for now; a proxy with API encryption (Noise) is rejected.
-The proxy must report the raw advertisements feature flag.
+Bluetooth proxies over the native API (TCP port 6053), with or without API
+encryption. The proxy must report the raw advertisements feature flag.
 
 ```json
 "ble": {
@@ -136,7 +135,8 @@ The proxy must report the raw advertisements feature flag.
 },
 "sources": [
   {"host": "192.168.1.50"},
-  {"host": "proxy-kitchen.lan", "port": 6053, "name": "kitchen", "keepalive": 20, "passive_scan": false}
+  {"host": "proxy-kitchen.lan", "port": 6053, "name": "kitchen", "keepalive": 20, "passive_scan": false},
+  {"host": "192.168.1.51", "name": "bedroom", "key": "BASE64_ENCRYPTION_KEY_OF_THE_DEVICE"}
 ]
 ```
 
@@ -145,6 +145,13 @@ The proxy must report the raw advertisements feature flag.
 - `name` — source ID used in logs; defaults to the name the device reports.
 - `keepalive` — ping interval in seconds (5-3600, default 20).
 - `passive_scan` — keep the proxy scanner passive instead of requesting active scanning.
+- `key` — the encryption key of the device (the `key` under `api.encryption` in its
+  ESPHome configuration), in base64. With a key the connection is encrypted (Noise);
+  without one it is plaintext. The key of the source and the setting of the device
+  have to agree: a device with a key refuses a source without one, and a device
+  without a key does not accept a source that sends one. Both are logged as an
+  error that names the mismatch and retried, like an unreachable proxy. The key
+  is never written to the log.
 - `ble.enabled: false` turns the local adapter off (it is on when the key is absent).
   If the local adapter is unavailable but proxies are configured, ble2homed logs a
   warning and continues with the proxies.
