@@ -114,7 +114,6 @@ CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -trimpath -ldfl
 ```json
 {
   "log": { "level": "warn", "file_path": "", "max_size": 10, "max_backups": 3, "max_age": 28, "compress": true },
-  "retain": false,
   "history": { "enabled": false },
   "ble": { "scan_interval": 0, "restart_pause": 0, "itag_names": ["iTAG"] },
   "sources": [],
@@ -122,7 +121,6 @@ CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -trimpath -ldfl
   "presence_timeout": 60,
   "mqtt_host": "tcp://127.0.0.1:1883",
   "mqtt_prefix": "homed",
-  "mqtt_format_json": true,
   "mqtt": { "username": "homed", "password": "CHANGE_ME", "client_id": "homed-ble-CHANGE_ME", "qos": 1 },
   "homeassistant": { "enabled": false, "prefix": "homeassistant", "status": "homeassistant/status" }
 }
@@ -147,7 +145,6 @@ CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -trimpath -ldfl
 | `web` | собственный веб интерфейс: `enabled` (по умолчанию `false`), `port` (по умолчанию `8090`) |
 | `history` | `enabled`, `intervals` (по умолчанию `1m`, `10m`, `1h`, `24h`, `7d`) |
 | `homeassistant` | обнаружение в Home Assistant: `enabled` (по умолчанию `false`), `prefix` (`homeassistant`), `status` (`homeassistant/status`) |
-| `retain`, `mqtt_format_json` | есть в примере, но текущим кодом не читаются |
 
 ### Авторизация в MQTT-брокере
 
