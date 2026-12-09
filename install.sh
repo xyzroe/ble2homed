@@ -18,6 +18,8 @@
 # The binary goes to /usr/bin/homed-ble, the configuration to
 # /etc/homed/homed-ble.conf (an existing one is never overwritten) and the
 # homed-web plugin to /usr/share/homed-web/plugin when homed-web is installed.
+# On OpenWrt 25.12+ (apk instead of opkg) the release's .apk package is
+# installed with apk instead (uninstall: apk del).
 # Downloads are checked against the release's SHA256SUMS.
 set -eu
 
@@ -156,9 +158,47 @@ service_stop() {
 package_installed() {
 	if command -v opkg >/dev/null 2>&1 && opkg status "$APP" 2>/dev/null | grep -q '^Status:.* installed'; then
 		echo opkg
+	elif use_apk && apk info -e "$APP" >/dev/null 2>&1; then
+		echo apk
 	elif command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W -f='${Status}' "$APP" 2>/dev/null | grep -q 'ok installed'; then
 		echo dpkg
 	fi
+}
+
+# OpenWrt 25.12+ ships apk-tools v3 instead of opkg.
+use_apk() {
+	[ "$INIT_SYSTEM" = procd ] && [ -f /etc/apk/arch ] && command -v apk >/dev/null 2>&1 &&
+		! command -v opkg >/dev/null 2>&1
+}
+
+# verify_sha256 <file> <name>: check <file> against $TMP/SHA256SUMS.
+verify_sha256() {
+	want=$(awk -v f="$2" '$2 == f || $2 == "*" f { print $1 }' "$TMP/SHA256SUMS")
+	[ -n "$want" ] || die "$2 is not listed in SHA256SUMS"
+	if command -v sha256sum >/dev/null 2>&1; then
+		got=$(sha256sum "$1" | awk '{ print $1 }')
+	else
+		got=$(openssl dgst -sha256 "$1" | awk '{ print $NF }')
+	fi
+	[ "$got" = "$want" ] || die "checksum mismatch for $2 (expected $want, got $got)"
+	info "Checksum OK"
+}
+
+# install_apk <tag> <base-url>: install the release's .apk package (OpenWrt 25.12+).
+install_apk() {
+	arch=$(cat /etc/apk/arch)
+	fetch "$2/SHA256SUMS" "$TMP/SHA256SUMS" || die "download failed: $2/SHA256SUMS"
+	asset=$(awk -v a="_$arch.apk" '{ f = $2; sub(/^\*/, "", f) } f ~ /^homed-ble_/ && substr(f, length(f) - length(a) + 1) == a { print f; exit }' "$TMP/SHA256SUMS")
+	[ -n "$asset" ] || die "release $1 has no .apk package for $arch"
+	info "Installing $APP $1 ($asset) from $REPO"
+	fetch "$2/$asset" "$TMP/$asset" || die "download failed: $2/$asset"
+	verify_sha256 "$TMP/$asset" "$asset"
+	# Release packages are not signed with an OpenWrt key.
+	apk add --allow-untrusted "$TMP/$asset"
+	[ "$START" = 1 ] || "$INIT" stop 2>/dev/null || true
+	info "Configuration: $CONF (kept on updates; a newer default goes to $CONF.apk-new)"
+	info "Service: procd ($INIT); logs: logread -f -e $APP"
+	info "Done."
 }
 
 # Keep the service definitions in sync with packaging/systemd and packaging/openwrt.
@@ -220,28 +260,24 @@ remove_plugin() {
 
 do_install() {
 	pkg=$(package_installed)
-	if [ -n "$pkg" ] && [ "$FORCE" != 1 ]; then
+	if [ -n "$pkg" ] && [ "$pkg" != apk ] && [ "$FORCE" != 1 ]; then
 		die "$APP is installed as a package ($pkg); update it with the package manager or use --force"
 	fi
 
 	TMP=$(mktemp -d)
-	arch=$(detect_arch)
 	tag=$(resolve_version)
+	if use_apk; then
+		install_apk "$tag" "https://github.com/$REPO/releases/download/$tag"
+		return
+	fi
+	arch=$(detect_arch)
 	asset="ble2homed-linux-$arch.tar.gz"
 	base="https://github.com/$REPO/releases/download/$tag"
 	info "Installing $APP $tag ($arch) from $REPO"
 
 	fetch "$base/$asset" "$TMP/$asset" || die "download failed: $base/$asset"
 	if fetch "$base/SHA256SUMS" "$TMP/SHA256SUMS" 2>/dev/null; then
-		want=$(awk -v f="$asset" '$2 == f || $2 == "*" f { print $1 }' "$TMP/SHA256SUMS")
-		[ -n "$want" ] || die "$asset is not listed in SHA256SUMS"
-		if command -v sha256sum >/dev/null 2>&1; then
-			got=$(sha256sum "$TMP/$asset" | awk '{ print $1 }')
-		else
-			got=$(openssl dgst -sha256 "$TMP/$asset" | awk '{ print $NF }')
-		fi
-		[ "$got" = "$want" ] || die "checksum mismatch for $asset (expected $want, got $got)"
-		info "Checksum OK"
+		verify_sha256 "$TMP/$asset" "$asset"
 	else
 		warn "the release has no SHA256SUMS, the download is not verified"
 	fi
@@ -296,6 +332,18 @@ do_install() {
 
 do_uninstall() {
 	pkg=$(package_installed)
+	if [ "$pkg" = apk ]; then
+		info "Removing $APP (apk del)"
+		apk del "$APP"
+		if [ "$PURGE" = 1 ]; then
+			rm -f "$CONF" "$CONF.apk-new"
+			info "Removed $CONF"
+		elif [ -f "$CONF" ]; then
+			info "Kept $CONF (use --purge to remove it)"
+		fi
+		info "Done."
+		return
+	fi
 	if [ -n "$pkg" ] && [ "$FORCE" != 1 ]; then
 		die "$APP is installed as a package ($pkg); remove it with the package manager"
 	fi

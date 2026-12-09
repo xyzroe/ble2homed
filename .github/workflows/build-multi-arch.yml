@@ -342,7 +342,19 @@ jobs:
           ls -l dist/
           echo "::endgroup::"
 
-      - name: Build packages (.ipk / .deb)
+      - name: Install apk-tools (apk mkpkg for OpenWrt 25.12+ .apk packages)
+        run: |
+          # Static apk-tools 3.x from Alpine, pinned by version and checksum.
+          V=3.0.11-r0
+          curl -fsSLo /tmp/apk-tools-static.apk \
+            "https://dl-cdn.alpinelinux.org/alpine/v3.23/main/x86_64/apk-tools-static-${V}.apk"
+          echo "2f09bd13af3e6c215ec26c4520b38c33013a5700a0e99a6d6625f9a1a3722a8e  /tmp/apk-tools-static.apk" | sha256sum -c -
+          mkdir -p /tmp/apk-tools
+          tar xzf /tmp/apk-tools-static.apk -C /tmp/apk-tools sbin/apk.static 2>/dev/null || test -x /tmp/apk-tools/sbin/apk.static
+          /tmp/apk-tools/sbin/apk.static --version
+          echo "APK=/tmp/apk-tools/sbin/apk.static" >> "$GITHUB_ENV"
+
+      - name: Build packages (.ipk / .apk / .deb)
         run: |
           scripts/package.sh "${{ matrix.artifact_suffix }}" homed-ble \
             "${{ needs.prepare.outputs.pkg_version }}" dist
@@ -352,6 +364,12 @@ jobs:
             mkdir -p /tmp/ipk && rm -rf /tmp/ipk/* && tar xzf "$f" -C /tmp/ipk
             tar xzOf /tmp/ipk/control.tar.gz ./control
             tar tzvf /tmp/ipk/data.tar.gz
+            echo "::endgroup::"
+          done
+          for f in dist/*.apk; do
+            [ -e "$f" ] || continue
+            echo "::group::$f"
+            "$APK" adbdump "$f" | grep -v -e 'hash' -e 'size:' -e 'mtime:'
             echo "::endgroup::"
           done
           for f in dist/*.deb; do
@@ -437,8 +455,8 @@ jobs:
             echo "## ble2homed ${{ steps.release-info.outputs.tag }}"
             echo
             echo "Linux builds: amd64, armv7, arm64, riscv64, mips (softfloat), mipsle (softfloat), mips64, ppc64le, s390x."
-            echo "OpenWrt packages (.ipk) and Debian packages (.deb, amd64/arm64/armhf) hold the same binaries."
-            echo "Installation: see the README (\`install.sh\`, \`opkg install\`, \`apt install ./homed-ble_*.deb\`)."
+            echo "OpenWrt packages (.ipk for opkg, .apk for OpenWrt 25.12+) and Debian packages (.deb, amd64/arm64/armhf) hold the same binaries."
+            echo "Installation: see the README (\`install.sh\`, \`opkg install\`, \`apk add --allow-untrusted\`, \`apt install ./homed-ble_*.deb\`)."
             echo "Verify downloads with \`sha256sum -c SHA256SUMS --ignore-missing\`."
             echo
             echo "### Sizes"
@@ -509,7 +527,7 @@ jobs:
             echo "- Checksums: \`SHA256SUMS\` (\`sha256sum -c SHA256SUMS --ignore-missing\`)"
             echo
             echo "Install it with \`install.sh\` (as root): \`curl -fsSL ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/raw/${GITHUB_SHA}/install.sh | sh -s -- --repo ${GITHUB_REPOSITORY} --version ${TAG}\`,"
-            echo "or download the \`.ipk\` matching \`opkg print-architecture\` / the \`.deb\` for your system."
+            echo "or download the \`.ipk\` matching \`opkg print-architecture\` (OpenWrt 25.12+: the \`.apk\` matching \`cat /etc/apk/arch\`) / the \`.deb\` for your system."
             echo
             echo "### Sizes"
             echo

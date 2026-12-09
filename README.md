@@ -46,7 +46,8 @@ Assets of a release:
 - `ble2homed-linux-<arch>.tar.gz` for amd64, arm64, armv7, mips, mipsle (both
   softfloat), mips64, riscv64, ppc64le, s390x: `homed-ble`, `homed-ble.conf`,
   `homed-web/`;
-- `homed-ble_<version>_<arch>.ipk` for OpenWrt;
+- `homed-ble_<version>_<arch>.ipk` for OpenWrt up to 24.10 (opkg);
+- `homed-ble_<version>_<arch>.apk` for OpenWrt 25.12+ (apk);
 - `homed-ble_<version>_<arch>.deb` for Debian/Ubuntu (amd64, arm64, armhf);
 - `SHA256SUMS`: `sha256sum -c SHA256SUMS --ignore-missing`.
 
@@ -66,10 +67,31 @@ opkg remove homed-ble           # an edited configuration is kept
 Packages are built for x86_64, aarch64 (`generic`, `cortex-a53/a72/a76`), ARMv7
 with VFP (`arm_cortex-a5/a7/a8/a9/a15`), `mips_24kc`, `mips_mips32`,
 `mipsel_24kc`, `mipsel_74kc` and `mipsel_mips32`. They are built in CI without the
-OpenWrt SDK (`tools/mkpkg`) and work with opkg (OpenWrt up to 24.10; OpenWrt 25
-uses apk instead). For other targets use `install.sh` or the archive. An update
+OpenWrt SDK (`tools/mkpkg`) and work with opkg (OpenWrt up to 24.10; for OpenWrt
+25.12+ see below). For other targets use `install.sh` or the archive. An update
 keeps an edited `/etc/homed/homed-ble.conf` and puts the new default next to it as
 `homed-ble.conf-opkg`.
+
+### OpenWrt 25.12+ (.apk)
+
+OpenWrt 25.12 replaced opkg with apk (apk-tools v3). Download the `.apk` for the
+architecture in `/etc/apk/arch` (same names as for the `.ipk`) and install it. The
+packages are not signed with an OpenWrt key, so apk needs `--allow-untrusted`
+(check the file against `SHA256SUMS` instead):
+
+```sh
+cat /etc/apk/arch
+apk add --allow-untrusted /tmp/homed-ble_*_aarch64_cortex-a53.apk
+logread -e homed-ble
+apk del homed-ble               # an edited configuration is kept
+```
+
+The same architectures as for the `.ipk` are built; versions follow apk rules
+(nightly `2.0.0_git202612091530` instead of `2.0.0+nightly202612091530.abc1234`).
+An update keeps an edited `/etc/homed/homed-ble.conf` and puts the new default
+next to it as `homed-ble.conf.apk-new`. The packages are built in CI with
+`apk mkpkg` from Alpine's static apk-tools (`APK=/path/to/apk.static
+scripts/package.sh ...`).
 
 ### Debian / Ubuntu (.deb)
 
@@ -97,7 +119,9 @@ Options (or environment variables): `--repo OWNER/NAME` (`REPO`, default
 `SHA256SUMS`, never overwrites an existing `/etc/homed/homed-ble.conf`, copies the
 plugin when `/usr/share/homed-web` exists and sets up a systemd or procd service.
 It needs `curl` or `wget` with HTTPS. It refuses to touch an installation made from
-an `.ipk`/`.deb` package (use the package manager).
+an `.ipk`/`.deb` package (use the package manager). On OpenWrt 25.12+ (apk, no
+opkg) it installs the release's `.apk` package instead (`apk add
+--allow-untrusted`, after the `SHA256SUMS` check); `uninstall` runs `apk del`.
 
 ### Configuration in short
 
@@ -347,7 +371,7 @@ change) are Unix times.
 ### homed-web plugin
 
 `homed-web/plugin` is a plugin for the HOMEd web interface (`install.sh` and the
-`.ipk`/`.deb` packages install it to `/usr/share/homed-web/plugin`). It needs a homed-web version that loads plugins from
+`.ipk`/`.apk`/`.deb` packages install it to `/usr/share/homed-web/plugin`). It needs a homed-web version that loads plugins from
 `plugin/js` (`registerPlugin`): it was checked with homed-web 2.25.2; homed-web 2.9.4
 has no plugin support. Reload the page after installing it.
 
