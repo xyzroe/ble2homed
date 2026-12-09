@@ -65,7 +65,7 @@ PR [#7](https://github.com/xyzroe/ble2homed/pull/7). Проверено на 4 �
 - Qingping;
 - проверка pvvx custom (15/17 байт).
 
-### 8. Упаковка и релизы — ⬜
+### 8. Упаковка и релизы (nightly) — 🔧
 systemd/procd-юниты, пакеты (deb/ipk по необходимости), сборка arm v5/v6 для старых OpenWrt, README про ESPHome-источники.
 
 ### 9. Веб-интерфейс (и mDNS) — 🔧 (PR feat/web-ui: веб + mDNS)
