@@ -123,6 +123,34 @@ topic readwrite homed/#
 
 В новых сборках MQTT-клиент использует `SetCleanSession(false)`. Поэтому `client_id` должен быть уникальным для каждой системы: при одинаковом ID (по умолчанию `ble2homed`) брокер разрывает предыдущее соединение, публикует LWT `homed/service/ble = offline` и подписка может не восстановиться. При проблеме `Session taken over` очистите persistent-сессию mosquitto или перезапустите брокер.
 
+### ESPHome Bluetooth proxies
+
+Besides the local adapter, ble2homed can receive raw advertisements from ESPHome
+Bluetooth proxies over the native API (TCP port 6053). Only plaintext connections
+are supported for now; a proxy with API encryption (Noise) is rejected.
+The proxy must report the raw advertisements feature flag.
+
+```json
+"ble": {
+  "enabled": true
+},
+"sources": [
+  {"host": "192.168.1.50"},
+  {"host": "proxy-kitchen.lan", "port": 6053, "name": "kitchen", "keepalive": 20, "passive_scan": false}
+]
+```
+
+- `host` (required) — IP address or host name of the proxy.
+- `port` — native API port, default `6053`.
+- `name` — source ID used in logs; defaults to the name the device reports.
+- `keepalive` — ping interval in seconds (5-3600, default 20).
+- `passive_scan` — keep the proxy scanner passive instead of requesting active scanning.
+- `ble.enabled: false` turns the local adapter off (it is on when the key is absent).
+  If the local adapter is unavailable but proxies are configured, ble2homed logs a
+  warning and continues with the proxies.
+
+All sources run in parallel; an unreachable proxy is retried with backoff (2 s up to 5 min).
+
 ### Интервалы BLE-сканирования
 
 Параметры задаются в секундах:
