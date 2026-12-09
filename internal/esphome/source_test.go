@@ -389,17 +389,23 @@ func TestSourceRejectsUnusableProxies(t *testing.T) {
 	cases := []struct {
 		name    string
 		proxy   *fakeProxy
+		cfg     types.ESPHomeSourceConfig
 		wantLog string
 	}{
-		{"no raw advertisements", &fakeProxy{name: "proxy", features: FeaturePassiveScan}, ErrNoRawAdvertisements.Error()},
-		{"other API major", &fakeProxy{name: "proxy", apiMajor: 2}, ErrUnsupportedAPIVersion.Error()},
-		{"encrypted transport", &fakeProxy{name: "proxy", preamble: 0x01}, ErrEncryptedTransport.Error()},
-		{"unknown preamble", &fakeProxy{name: "proxy", preamble: 0x7F}, ErrMalformed.Error()},
+		{"no raw advertisements", &fakeProxy{name: "proxy", features: FeaturePassiveScan}, types.ESPHomeSourceConfig{}, ErrNoRawAdvertisements.Error()},
+		{"other API major", &fakeProxy{name: "proxy", apiMajor: 2}, types.ESPHomeSourceConfig{}, ErrUnsupportedAPIVersion.Error()},
+		{"handshake frame to a plaintext client", &fakeProxy{name: "proxy", preamble: 0x01}, types.ESPHomeSourceConfig{}, ErrEncryptedTransport.Error()},
+		{"unknown preamble", &fakeProxy{name: "proxy", preamble: 0x7F}, types.ESPHomeSourceConfig{}, ErrMalformed.Error()},
+
+		// The key of the source and the encryption of the proxy do not fit.
+		{"encrypted proxy, no key", &fakeProxy{name: "proxy", key: testKey}, types.ESPHomeSourceConfig{}, ErrEncryptedTransport.Error()},
+		{"encrypted proxy, wrong key", &fakeProxy{name: "proxy", key: testKey}, types.ESPHomeSourceConfig{Key: encoded(otherKey)}, ErrInvalidEncryptionKey.Error()},
+		{"plaintext proxy, key set", &fakeProxy{name: "proxy"}, types.ESPHomeSourceConfig{Key: encoded(testKey)}, ErrEncryptionNotSupported.Error()},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newFakeProxy(t, tc.proxy)
-			src, logs := newTestSource(t, p, types.ESPHomeSourceConfig{})
+			src, logs := newTestSource(t, p, tc.cfg)
 			mustStart(t, src, context.Background())
 			p.waitFor(t, "a retry", func() bool { return p.sessionCount() >= 2 })
 			assertNoAdvertisement(t, src.Advertisements())

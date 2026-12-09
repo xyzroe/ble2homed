@@ -1,6 +1,7 @@
 package types
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"sort"
@@ -105,10 +106,13 @@ const (
 	ESPHomeDefaultKeepalive = 20 // seconds
 	ESPHomeMinKeepalive     = 5  // seconds
 	ESPHomeMaxKeepalive     = 3600
+
+	// noiseKeySize is the length of the key of the encrypted native API.
+	noiseKeySize = 32
 )
 
-// ESPHomeSourceConfig — one ESPHome Bluetooth proxy as an advertisement
-// source, connected over the plaintext native API.
+// ESPHomeSourceConfig is one ESPHome Bluetooth proxy as an advertisement
+// source, connected over the native API (plaintext or Noise-encrypted).
 type ESPHomeSourceConfig struct {
 	Host string `yaml:"host" json:"host"` // IP address or host name
 	Port int    `yaml:"port" json:"port"` // default ESPHomeDefaultPort
@@ -118,14 +122,22 @@ type ESPHomeSourceConfig struct {
 	// PassiveScan leaves the proxy's scanner in passive mode instead of
 	// asking for active scanning (which also collects scan responses).
 	PassiveScan bool `yaml:"passive_scan" json:"passive_scan"`
+	// Key is the base64 encryption key of the device (the `key` of its
+	// `api.encryption` in ESPHome). A source without a key connects in
+	// plaintext.
+	Key string `yaml:"key" json:"key"`
 }
 
 // Normalize trims the fields, fills in the defaults and validates the entry.
 func (c *ESPHomeSourceConfig) Normalize() error {
 	c.Host = strings.TrimSpace(c.Host)
 	c.Name = strings.TrimSpace(c.Name)
+	c.Key = strings.TrimSpace(c.Key)
 	if c.Host == "" {
 		return errors.New("esphome source: host is required")
+	}
+	if _, err := c.EncryptionKey(); err != nil {
+		return fmt.Errorf("esphome source %q: %w", c.Host, err)
 	}
 	if strings.ContainsAny(c.Host, " \t") {
 		return fmt.Errorf("esphome source %q: invalid host", c.Host)
@@ -144,6 +156,27 @@ func (c *ESPHomeSourceConfig) Normalize() error {
 			c.Host, c.Keepalive, ESPHomeMinKeepalive, ESPHomeMaxKeepalive)
 	}
 	return nil
+}
+
+// EncryptionKey decodes Key into the 32 bytes the Noise handshake uses.
+// A source without a key returns a nil key and no error. The error never
+// quotes the key.
+func (c ESPHomeSourceConfig) EncryptionKey() ([]byte, error) {
+	if c.Key == "" {
+		return nil, nil
+	}
+	key, err := base64.StdEncoding.DecodeString(c.Key)
+	if err != nil {
+		// The key is also accepted without its padding.
+		key, err = base64.RawStdEncoding.DecodeString(c.Key)
+	}
+	if err != nil {
+		return nil, errors.New("key is not valid base64")
+	}
+	if len(key) != noiseKeySize {
+		return nil, fmt.Errorf("key decodes to %d bytes, want %d", len(key), noiseKeySize)
+	}
+	return key, nil
 }
 
 // PingInterval returns the keep-alive interval (the time between pings).

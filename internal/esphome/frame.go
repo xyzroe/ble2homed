@@ -23,9 +23,9 @@ const (
 // the client-side limit only has to sit above that to reject garbage.
 const MaxFrameSize = 64 * 1024
 
-// ErrEncryptedTransport is returned when the device answers with the
-// Noise-encrypted transport instead of the plaintext one.
-var ErrEncryptedTransport = errors.New("esphome: device uses the encrypted transport")
+// ErrEncryptedTransport is returned when the device requires the encrypted
+// transport and the source has no key.
+var ErrEncryptedTransport = errors.New("esphome: device requires encryption, but no key is configured")
 
 // frame is one decoded frame; payload aliases the buffer it was read into.
 type frame struct {
