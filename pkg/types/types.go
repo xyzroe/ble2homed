@@ -1,6 +1,8 @@
 package types
 
 import (
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -42,6 +44,10 @@ type Config struct {
 	Web                WebConfig               `yaml:"web" json:"web"`
 	Log                LogConfig               `yaml:"log" json:"log"`
 	HomeAssistant      HomeAssistantConfig     `yaml:"homeassistant" json:"homeassistant"`
+
+	// Sources are ESPHome Bluetooth proxies; the local adapter is used in
+	// addition to them unless BLE.Enabled is false.
+	Sources []ESPHomeSourceConfig `yaml:"sources" json:"sources"`
 }
 
 // KnownDevice — информация об известном устройстве
@@ -87,7 +93,67 @@ type BLEConfig struct {
 	DisableIBeacon          bool `yaml:"disable_ibeacon" json:"disable_ibeacon"`
 	DisableJSONParsing      bool `yaml:"disable_json_parsing" json:"disable_json_parsing"`
 	DisableManufacturerRaw  bool `yaml:"disable_manufacturer_raw" json:"disable_manufacturer_raw"`
+
+	// Enabled turns the local adapter off when set to false. nil (the key is
+	// absent) keeps it on, so existing configurations scan as before.
+	Enabled *bool `yaml:"enabled" json:"enabled"`
 }
+
+// Defaults and limits of an ESPHome proxy source.
+const (
+	ESPHomeDefaultPort      = 6053
+	ESPHomeDefaultKeepalive = 20 // seconds
+	ESPHomeMinKeepalive     = 5  // seconds
+	ESPHomeMaxKeepalive     = 3600
+)
+
+// ESPHomeSourceConfig — one ESPHome Bluetooth proxy as an advertisement
+// source, connected over the plaintext native API.
+type ESPHomeSourceConfig struct {
+	Host string `yaml:"host" json:"host"` // IP address or host name
+	Port int    `yaml:"port" json:"port"` // default ESPHomeDefaultPort
+	Name string `yaml:"name" json:"name"` // source ID; defaults to the device name
+	// Keepalive is the ping interval in seconds; 0 means ESPHomeDefaultKeepalive.
+	Keepalive int `yaml:"keepalive" json:"keepalive"`
+	// PassiveScan leaves the proxy's scanner in passive mode instead of
+	// asking for active scanning (which also collects scan responses).
+	PassiveScan bool `yaml:"passive_scan" json:"passive_scan"`
+}
+
+// Normalize trims the fields, fills in the defaults and validates the entry.
+func (c *ESPHomeSourceConfig) Normalize() error {
+	c.Host = strings.TrimSpace(c.Host)
+	c.Name = strings.TrimSpace(c.Name)
+	if c.Host == "" {
+		return errors.New("esphome source: host is required")
+	}
+	if strings.ContainsAny(c.Host, " \t") {
+		return fmt.Errorf("esphome source %q: invalid host", c.Host)
+	}
+	if c.Port == 0 {
+		c.Port = ESPHomeDefaultPort
+	}
+	if c.Port < 1 || c.Port > 65535 {
+		return fmt.Errorf("esphome source %q: port %d is out of range 1-65535", c.Host, c.Port)
+	}
+	if c.Keepalive == 0 {
+		c.Keepalive = ESPHomeDefaultKeepalive
+	}
+	if c.Keepalive < ESPHomeMinKeepalive || c.Keepalive > ESPHomeMaxKeepalive {
+		return fmt.Errorf("esphome source %q: keepalive %d is out of range %d-%d seconds",
+			c.Host, c.Keepalive, ESPHomeMinKeepalive, ESPHomeMaxKeepalive)
+	}
+	return nil
+}
+
+// PingInterval returns the keep-alive interval (the time between pings).
+func (c ESPHomeSourceConfig) PingInterval() time.Duration {
+	return time.Duration(c.Keepalive) * time.Second
+}
+
+// LocalAdapterEnabled reports whether the local BLE adapter is used. It is on
+// unless the configuration sets "ble": {"enabled": false}.
+func (c *Config) LocalAdapterEnabled() bool { return c.BLE.Enabled == nil || *c.BLE.Enabled }
 
 // PublishConfig — настройки публикации
 type PublishConfig struct {

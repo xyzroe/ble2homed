@@ -15,6 +15,7 @@ import (
 	"github.com/avaksru/ble2homed/internal/ble"
 	"github.com/avaksru/ble2homed/internal/config"
 	"github.com/avaksru/ble2homed/internal/discovery"
+	"github.com/avaksru/ble2homed/internal/esphome"
 	"github.com/avaksru/ble2homed/internal/history"
 	"github.com/avaksru/ble2homed/internal/mqtt"
 	"github.com/avaksru/ble2homed/internal/parser"
@@ -178,10 +179,11 @@ func run(ctx context.Context, cfg *types.Config) error {
 		}
 	}
 
-	// 6. Создаем источник реклам (локальный BLE адаптер)
-	src, err := ble.NewLocalSource(&cfg.BLE, log.Logger)
+	// 6. Create the advertisement sources: the local BLE adapter (unless
+	// disabled) and the configured ESPHome Bluetooth proxies.
+	sources, err := makeSources(cfg)
 	if err != nil {
-		return fmt.Errorf("failed to create BLE scanner: %w", err)
+		return err
 	}
 
 	// Обработчик advertising данных
@@ -249,11 +251,25 @@ func run(ctx context.Context, cfg *types.Config) error {
 	}
 
 	// Запускаем BLE сканер и обработку реклам
-	if err := src.Start(ctx); err != nil {
-		return fmt.Errorf("failed to start BLE scanner: %w", err)
+	// The handler was written for a single scanner; sources run in parallel,
+	// so their advertisements are processed one at a time.
+	var handleMu sync.Mutex
+	handle := func(adv types.Advertisement) {
+		handleMu.Lock()
+		defer handleMu.Unlock()
+		handleAdv(adv)
 	}
-	defer src.Stop()
-	go source.Run(ctx, src, log.Logger, handleAdv)
+
+	// Start every source; each feeds its own processing loop. Proxies are
+	// unavailable at times, so only a failure to start is fatal here.
+	for _, src := range sources {
+		if err := src.Start(ctx); err != nil {
+			stopSources(sources)
+			return fmt.Errorf("failed to start advertisement source %s: %w", src.ID(), err)
+		}
+		go source.Run(ctx, src, log.Logger, handle)
+	}
+	defer stopSources(sources)
 
 	// 7. Запускаем веб-сервер
 	webServer := web.NewServer(&cfg.Web, publisher, log.Logger)
@@ -275,6 +291,44 @@ func run(ctx context.Context, cfg *types.Config) error {
 	log.Info().Msg("ble2homed is running")
 	wg.Wait()
 	return nil
+}
+
+// makeSources builds the advertisement sources from the configuration. The
+// local adapter is created unless "ble": {"enabled": false} is set; when it
+// is not available but ESPHome proxies are configured, a warning is logged
+// instead of failing, as on a router without a Bluetooth adapter.
+func makeSources(cfg *types.Config) ([]source.Source, error) {
+	var sources []source.Source
+	if cfg.LocalAdapterEnabled() {
+		local, err := ble.NewLocalSource(&cfg.BLE, log.Logger)
+		if err != nil {
+			if len(cfg.Sources) == 0 {
+				return nil, fmt.Errorf("failed to create BLE scanner: %w", err)
+			}
+			log.Warn().Err(err).Msg("Local BLE adapter is not available, using only ESPHome proxies")
+		} else {
+			sources = append(sources, local)
+		}
+	}
+	for i := range cfg.Sources {
+		proxy, err := esphome.New(&cfg.Sources[i], log.Logger,
+			esphome.WithClientInfo("ble2homed "+version))
+		if err != nil {
+			return nil, fmt.Errorf("failed to create ESPHome source: %w", err)
+		}
+		sources = append(sources, proxy)
+	}
+	if len(sources) == 0 {
+		return nil, errors.New("no advertisement sources: configure \"sources\" or enable the local adapter")
+	}
+	return sources, nil
+}
+
+// stopSources stops the sources that were created.
+func stopSources(sources []source.Source) {
+	for _, src := range sources {
+		src.Stop()
+	}
 }
 
 // periodicTasks — периодические задачи
