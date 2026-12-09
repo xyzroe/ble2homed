@@ -2,17 +2,20 @@ package esphome
 
 import (
 	"bufio"
+	"io"
 	"net"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/flynn/noise"
 )
 
-// fakeProxy is a minimal ESPHome native API server. It answers the handshake
-// of every connection (a numbered "session"), subscribes the client to raw
-// advertisements and runs a per-session script once the subscription
-// arrived. The message encoding is the package's own; it is checked against
-// the protobuf reference output in the codec tests.
+// fakeProxy is a minimal ESPHome native API server, plaintext or encrypted.
+// It answers the handshake of every connection (a numbered "session"),
+// subscribes the client to raw advertisements and runs a per-session script
+// once the subscription arrived. The message encoding is the package's own;
+// it is checked against the protobuf reference output in the codec tests.
 type fakeProxy struct {
 	ln        net.Listener
 	name      string
@@ -20,6 +23,14 @@ type fakeProxy struct {
 	apiMajor  uint32
 	keepalive uint32 // HelloResponse.keepalive_interval
 	preamble  byte   // first byte sent; 0x01 imitates an encrypted device
+
+	// key turns the proxy into an encrypted one: every session starts
+	// with the Noise handshake, and a plaintext client is refused.
+	// deviceName and deviceMAC go into its hello; a plaintext proxy (no
+	// key) drops a client that sends an encrypted hello.
+	key        []byte
+	deviceName string
+	deviceMAC  string
 
 	mu          sync.Mutex
 	sessions    int
@@ -138,8 +149,11 @@ func (p *fakeProxy) serve(conn net.Conn, n int, pong bool, hook func(*fakeConn))
 	}
 	r := bufio.NewReader(conn)
 	c := &fakeConn{conn: conn}
+	if p.key != nil && !p.acceptNoise(r, c) {
+		return
+	}
 	for {
-		f, err := readFrame(r)
+		f, err := readMessage(r, c)
 		if err != nil {
 			return
 		}
@@ -198,17 +212,102 @@ func (p *fakeProxy) serve(conn net.Conn, n int, pong bool, hook func(*fakeConn))
 	}
 }
 
+// acceptNoise runs the device's side of the Noise handshake with the key of
+// the proxy. It returns false when the client is refused, after the frame a
+// device sends in that case.
+func (p *fakeProxy) acceptNoise(r *bufio.Reader, c *fakeConn) bool {
+	// The client hello comes first; a plaintext client is rejected.
+	var hello [noiseHeaderSize]byte
+	if _, err := io.ReadFull(r, hello[:]); err != nil {
+		return false
+	}
+	if hello[0] != noiseIndicator {
+		_, _ = c.raw(noiseWire(append([]byte{handshakeReject}, "Bad indicator byte"...)...))
+		return false
+	}
+
+	// The server hello: the protocol, then the name and the MAC, each
+	// ended by a zero byte.
+	name, mac := p.deviceName, p.deviceMAC
+	if name == "" {
+		name = p.name
+	}
+	helloMsg := append([]byte{0x01}, name...)
+	helloMsg = append(append(append(helloMsg, 0), mac...), 0)
+	if _, err := c.raw(noiseWire(helloMsg...)); err != nil {
+		return false
+	}
+
+	first, err := readNoiseFrame(r, maxNoiseHandshakeFrame)
+	if err != nil || len(first) == 0 || first[0] != handshakeOK {
+		_, _ = c.raw(noiseWire(append([]byte{handshakeReject}, "Bad handshake error byte"...)...))
+		return false
+	}
+	hs, err := noise.NewHandshakeState(noise.Config{
+		CipherSuite:           noiseCipherSuite,
+		Pattern:               noise.HandshakeNN,
+		PresharedKeyPlacement: 0,
+		PresharedKey:          p.key,
+		Initiator:             false,
+		Prologue:              noisePrologue,
+	})
+	if err != nil {
+		return false
+	}
+	if _, _, _, err := hs.ReadMessage(nil, first[1:]); err != nil {
+		// The frame devices send when the key of the client does not match.
+		_, _ = c.raw(noiseWire(append([]byte{handshakeReject}, "Handshake MAC failure"...)...))
+		return false
+	}
+	// The two cipher states are always returned as "initiator to responder,
+	// responder to initiator", whoever completes the handshake.
+	reply, fromClient, toClient, err := hs.WriteMessage(nil, nil)
+	if err != nil {
+		return false
+	}
+	if _, err := c.raw(noiseWire(append([]byte{handshakeOK}, reply...)...)); err != nil {
+		return false
+	}
+	c.tr = &noiseTransport{send: toClient, recv: fromClient}
+	return true
+}
+
+// readMessage reads one message frame in the framing of the connection.
+func readMessage(r *bufio.Reader, c *fakeConn) (frame, error) {
+	if c.tr != nil {
+		return c.tr.read(r)
+	}
+	return readFrame(r)
+}
+
 // fakeConn is the server side of one connection.
 type fakeConn struct {
 	conn net.Conn
+	tr   transport // nil while the connection is plaintext
 	mu   sync.Mutex
 }
 
 func (c *fakeConn) write(typ int, payload []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_, err := c.conn.Write(appendFrame(nil, typ, payload))
+	var buf []byte
+	var err error
+	if c.tr != nil {
+		if buf, err = c.tr.encode(typ, payload); err != nil {
+			return err
+		}
+	} else {
+		buf = appendFrame(nil, typ, payload)
+	}
+	_, err = c.conn.Write(buf)
 	return err
+}
+
+// raw writes bytes to the connection as they are.
+func (c *fakeConn) raw(buf []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.conn.Write(buf)
 }
 
 func (c *fakeConn) ping() error { return c.write(msgPingRequest, nil) }
