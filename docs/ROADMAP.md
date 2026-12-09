@@ -65,8 +65,9 @@ PR [#7](https://github.com/xyzroe/ble2homed/pull/7). Проверено на 4 �
 - Qingping;
 - проверка pvvx custom (15/17 байт).
 
-### 8. Упаковка и релизы (nightly) — 🔧
-systemd/procd-юниты, пакеты (deb/ipk по необходимости), сборка arm v5/v6 для старых OpenWrt, README про ESPHome-источники.
+### 8. Упаковка и релизы (nightly) — ✅
+systemd/procd-юниты, пакеты ipk (OpenWrt до 24.10), apk (OpenWrt 25+) и deb, ежедневная сборка `nightly`, `install.sh` с проверкой SHA256SUMS.
+PR [#9](https://github.com/xyzroe/ble2homed/pull/9), [#10](https://github.com/xyzroe/ble2homed/pull/10). Проверено: установка ipk на роутере (OpenWrt 24.10), apk в образе OpenWrt 25.12 (не на реальном роутере), CI собирает nightly из `main`.
 
 ### 9. Веб-интерфейс (и mDNS) — 🔧 (PR feat/web-ui: веб + mDNS)
 Плагин `ble.js`: колонки proxy/RSSI, поле bindkey для BTHome, страница прокси со статусом. Автообнаружение прокси по mDNS `_esphomelib._tcp`: вместо `sources: auto` — отдельный блок `"discovery": {"mdns": true, ...}` (массив `sources` остаётся как был и работает вместе с ним).
