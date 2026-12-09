@@ -91,8 +91,17 @@ type Scanner struct {
 	lastDeviceTime *shardedTimeMap           // сегментированная карта дедубликации
 	watchdogCancel context.CancelFunc
 	debugEnabled   bool
-	recoveryCount  atomic.Int32  // количество последовательных неудачных восстановлений
-	restartScan    chan struct{} // канал для принудительного прерывания doScan при recovery
+	recoveryCount  atomic.Int32           // количество последовательных неудачных восстановлений
+	restartScan    chan struct{}          // канал для принудительного прерывания doScan при recovery
+	lastErr        atomic.Pointer[string] // последняя ошибка сканирования, для статуса источника
+}
+
+// LastError — текст последней ошибки сканирования ("" — ошибок не было).
+func (s *Scanner) LastError() string {
+	if p := s.lastErr.Load(); p != nil {
+		return *p
+	}
+	return ""
 }
 
 // NewScanner — создание нового BLE сканера
@@ -244,6 +253,8 @@ func (s *Scanner) scanLoop(ctx context.Context) {
 					return
 				}
 
+				msg := err.Error()
+				s.lastErr.Store(&msg)
 				s.logger.Error().Err(err).Msg("Scan error, retrying in 5 seconds")
 				select {
 				case <-ctx.Done():

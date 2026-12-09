@@ -87,6 +87,11 @@ type ESPHomeSource struct {
 	hello    HelloResponse
 	dropped  int
 	lastDrop time.Time
+
+	online   bool      // a session is subscribed to advertisements
+	since    time.Time // last change of online
+	lastErr  string    // why the last session ended or failed
+	onChange func()
 }
 
 // New creates a source for one proxy. The configuration is normalized
@@ -225,7 +230,11 @@ func (s *ESPHomeSource) run(ctx context.Context) {
 		if s.stopping(ctx) {
 			return
 		}
-		s.logDisconnect(err)
+		if s.setOffline(err) {
+			s.logDisconnect(err)
+		} else {
+			s.logger.Debug().Err(err).Str("addr", s.addr()).Msg("ESPHome proxy still unavailable")
+		}
 		select {
 		case <-time.After(backoff):
 		case <-s.stop:
@@ -240,6 +249,64 @@ func (s *ESPHomeSource) run(ctx context.Context) {
 			backoff = min(2*backoff, s.maxBackoff)
 		}
 	}
+}
+
+// setOffline records the end of a session (or a failed attempt) and
+// notifies about it if the state or the error changed.
+// It reports whether anything changed, so that a proxy that stays
+// unreachable is logged once instead of at every attempt.
+func (s *ESPHomeSource) setOffline(err error) bool {
+	msg := ""
+	if err != nil && !errors.Is(err, errDisconnectAcknowledged) {
+		msg = err.Error()
+	}
+	s.mu.Lock()
+	changed := s.online || msg != s.lastErr
+	if s.online || s.since.IsZero() {
+		s.since = time.Now()
+	}
+	s.online, s.lastErr = false, msg
+	notify := s.onChange
+	s.mu.Unlock()
+	if changed && notify != nil {
+		notify()
+	}
+	return changed
+}
+
+// OnStateChange registers fn, called after the proxy connected or
+// disconnected, or the reason of failed connection attempts changed.
+// It implements source.StateNotifier and must be called before Start.
+func (s *ESPHomeSource) OnStateChange(fn func()) {
+	s.mu.Lock()
+	s.onChange = fn
+	s.mu.Unlock()
+}
+
+// Status describes the proxy for status/ble; it implements
+// source.StatusReporter.
+func (s *ESPHomeSource) Status() types.SourceStatus {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	st := types.SourceStatus{
+		ID:           s.lockedName(),
+		Type:         types.SourceTypeESPHome,
+		Online:       s.online,
+		Host:         s.addr(),
+		Name:         s.info.Name,
+		Version:      s.info.ESPHomeVersion,
+		Model:        s.info.Model,
+		FeatureFlags: s.info.BluetoothProxyFeatureFlags,
+		Encrypted:    len(s.key) > 0,
+		LastError:    s.lastErr,
+	}
+	if st.Version == "" {
+		st.Version = s.hello.ServerInfo
+	}
+	if !s.since.IsZero() {
+		st.Since = s.since.Unix()
+	}
+	return st
 }
 
 // logDisconnect reports why a session ended; a clean disconnect requested by
@@ -323,7 +390,12 @@ func (s *ESPHomeSource) session(ctx context.Context) error {
 
 	s.mu.Lock()
 	s.name, s.hello, s.info = s.resolveName(hello, info), hello, info
+	s.online, s.since, s.lastErr = true, time.Now(), ""
+	notify := s.onChange
 	s.mu.Unlock()
+	if notify != nil {
+		notify()
+	}
 
 	event := s.logger.Info().Str("addr", s.addr()).Str("device", s.ID()).
 		Str("api", fmt.Sprintf("%d.%d", hello.APIMajor, hello.APIMinor)).
