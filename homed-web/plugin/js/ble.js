@@ -48,6 +48,17 @@ const BLEView =
         }
     },
 
+    // Type of a source, with an "auto" mark for proxies found over mDNS
+    sourceKind(source)
+    {
+        let type = BLEView.sourceType(source.type);
+
+        if (!source.discovered)
+            return type;
+
+        return (type ?? '') + ' <span class="shade" title="found over mDNS">auto</span>';
+    },
+
     featureList(flags)
     {
         return BLEView.featureNames.filter((name, bit) => flags & (1 << bit));
@@ -481,7 +492,7 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
                 switch (i)
                 {
                     case 0: cell.innerHTML = BLEView.escape(source.id); break;
-                    case 1: cell.innerHTML = BLEView.sourceType(source.type) ?? empty; break;
+                    case 1: cell.innerHTML = BLEView.sourceKind(source) ?? empty; break;
                     case 2: cell.innerHTML = source.host ? BLEView.escape(source.host) : empty; cell.classList.add('mobileHidden'); break;
                     case 3: cell.innerHTML = '<i class="' + (source.online ? 'mdi-check-circle success' : 'mdi-close-circle error') + '" title="' + (source.online ? 'online' : 'offline') + '"></i>'; cell.classList.add('center'); break;
                     case 4: cell.innerHTML = BLEView.device(source) ?? empty; cell.classList.add('mobileHidden'); break;

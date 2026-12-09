@@ -43,6 +43,9 @@ test('feature flags', () => {
 test('source fields', () => {
     assert.equal(view.sourceType('local'), 'adapter');
     assert.equal(view.sourceType('esphome'), 'ESPHome');
+    assert.equal(view.sourceKind({ type: 'esphome' }), 'ESPHome');
+    assert.equal(view.sourceKind({ type: 'esphome', discovered: true }), 'ESPHome <span class="shade" title="found over mDNS">auto</span>');
+    assert.equal(view.sourceKind({ type: 'local' }), 'adapter');
     assert.equal(view.rate(12.345), '12.3');
     assert.equal(view.rate(0), '0.0');
     assert.equal(view.device({ name: 'uzg-01', version: '2025.1.0' }), 'uzg-01 2025.1.0');
