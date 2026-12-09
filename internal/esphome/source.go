@@ -55,7 +55,8 @@ func WithClientInfo(info string) Option {
 const DefaultClientInfo = "ble2homed"
 
 // ESPHomeSource receives raw BLE advertisements from an ESPHome Bluetooth
-// proxy over the plaintext native API and implements source.Source.
+// proxy over the native API (Noise-encrypted when the source has a key) and
+// implements source.Source.
 //
 // Start returns as soon as the reconnect loop is running: the proxy is a
 // network device, so connection failures are logged and retried with backoff
@@ -65,6 +66,7 @@ type ESPHomeSource struct {
 	cfg        types.ESPHomeSourceConfig
 	clientInfo string
 	logger     zerolog.Logger
+	key        []byte // key of the encrypted transport; nil for a plaintext connection
 
 	ch      chan types.Advertisement
 	stop    chan struct{}
@@ -96,8 +98,14 @@ func New(cfg *types.ESPHomeSourceConfig, logger zerolog.Logger, opts ...Option) 
 	if err := cfg.Normalize(); err != nil {
 		return nil, err
 	}
+	key, err := cfg.EncryptionKey()
+	if err != nil {
+		return nil, fmt.Errorf("esphome source %q: %w", cfg.Host, err)
+	}
+
 	s := &ESPHomeSource{
 		cfg:             *cfg,
+		key:             key,
 		clientInfo:      DefaultClientInfo,
 		logger:          logger,
 		ch:              make(chan types.Advertisement, queueSize),
@@ -241,7 +249,9 @@ func (s *ESPHomeSource) logDisconnect(err error) {
 	case err == nil, errors.Is(err, errDisconnectAcknowledged):
 		s.logger.Debug().Str("addr", s.addr()).Msg("ESPHome connection closed")
 	case errors.Is(err, ErrMalformed), errors.Is(err, ErrEncryptedTransport),
-		errors.Is(err, ErrNoRawAdvertisements), errors.Is(err, ErrUnsupportedAPIVersion):
+		errors.Is(err, ErrNoRawAdvertisements), errors.Is(err, ErrUnsupportedAPIVersion),
+		errors.Is(err, ErrInvalidEncryptionKey), errors.Is(err, ErrEncryptionNotSupported),
+		errors.Is(err, ErrHandshakeFailed):
 		s.logger.Error().Err(err).Str("addr", s.addr()).Msg("ESPHome proxy is not usable, retrying")
 	default:
 		s.logger.Warn().Err(err).Str("addr", s.addr()).Msg("ESPHome connection lost, reconnecting")
@@ -272,6 +282,15 @@ func (s *ESPHomeSource) session(ctx context.Context) error {
 	if err := c.setReadDeadline(time.Now().Add(handshakeTimeout)); err != nil {
 		return err
 	}
+
+	transport := "plaintext"
+	if len(s.key) > 0 {
+		if _, err := c.encrypt(s.key); err != nil {
+			return err
+		}
+		transport = "noise"
+	}
+
 	hello, err := c.hello(s.clientInfo)
 	if err != nil {
 		return err
@@ -308,7 +327,8 @@ func (s *ESPHomeSource) session(ctx context.Context) error {
 
 	event := s.logger.Info().Str("addr", s.addr()).Str("device", s.ID()).
 		Str("api", fmt.Sprintf("%d.%d", hello.APIMajor, hello.APIMinor)).
-		Uint32("feature_flags", info.BluetoothProxyFeatureFlags)
+		Uint32("feature_flags", info.BluetoothProxyFeatureFlags).
+		Str("transport", transport)
 	if v := info.ESPHomeVersion; v != "" {
 		event = event.Str("version", v)
 	} else {

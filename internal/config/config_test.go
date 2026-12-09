@@ -1,8 +1,13 @@
 package config
 
 import (
+	"bytes"
+	"encoding/base64"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +27,7 @@ func TestLoadConfigSources(t *testing.T) {
 	path := writeTemp(t, `{"ble": {"adapter": "hci1"},
 "sources": [
   {"host": "192.168.1.50"},
-  {"name": "Kitchen Hub", "host": "proxy.lan", "port": 6053, "keepalive": 30, "passive_scan": true},
+  {"name": "Kitchen Hub", "host": "proxy.lan", "port": 6053, "keepalive": 30, "passive_scan": true, "key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="},
   {"host": "10.0.0.8", "port": 6100}
 ]}
 `)
@@ -35,7 +40,7 @@ func TestLoadConfigSources(t *testing.T) {
 	}
 	want := []types.ESPHomeSourceConfig{
 		{Host: "192.168.1.50", Port: 6053, Keepalive: 20},
-		{Host: "proxy.lan", Port: 6053, Name: "Kitchen Hub", Keepalive: 30, PassiveScan: true},
+		{Host: "proxy.lan", Port: 6053, Name: "Kitchen Hub", Keepalive: 30, PassiveScan: true, Key: "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA="},
 		{Host: "10.0.0.8", Port: 6100, Keepalive: 20},
 	}
 	if len(cfg.Sources) != len(want) {
@@ -47,6 +52,65 @@ func TestLoadConfigSources(t *testing.T) {
 		}
 		if cfg.Sources[i].PingInterval() != time.Duration(want[i].Keepalive)*time.Second {
 			t.Errorf("sources[%d]: keepalive = %s", i, cfg.Sources[i].PingInterval())
+		}
+	}
+}
+
+// The key of a source is the base64 form of 32 bytes; sources without a key
+// (every configuration written before keys existed) stay valid.
+func TestLoadConfigSourceKey(t *testing.T) {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(i)
+	}
+	encoded := base64.StdEncoding.EncodeToString(key)
+
+	cfg, err := LoadConfig(writeTemp(t, fmt.Sprintf(
+		`{"sources": [{"host": "a", "key": "%s"}, {"host": "b"}]}`, encoded)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := cfg.Sources[0].EncryptionKey()
+	if err != nil || !bytes.Equal(decoded, key) {
+		t.Errorf("key of source 0 = %x, %v", decoded, err)
+	}
+	if decoded, err := cfg.Sources[1].EncryptionKey(); decoded != nil || err != nil {
+		t.Errorf("source without a key: %x, %v", decoded, err)
+	}
+
+	// Saving keeps the key, so that a configuration rewritten by the
+	// daemon still connects.
+	cfg.BLE.Enabled = nil
+	path := filepath.Join(t.TempDir(), "homed-ble.conf")
+	if err := SaveConfig(cfg, path); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Sources) != 2 || loaded.Sources[0].Key != encoded || loaded.Sources[1].Key != "" {
+		t.Errorf("keys after a round trip: %q, %q", loaded.Sources[0].Key, loaded.Sources[1].Key)
+	}
+}
+
+// A key that cannot be used is refused when the configuration is loaded, and
+// the error does not repeat it.
+func TestLoadConfigRejectsBadKey(t *testing.T) {
+	cases := map[string]string{
+		"not base64":        "!!!",
+		"too short":         base64.StdEncoding.EncodeToString(make([]byte, 16)),
+		"too long":          base64.StdEncoding.EncodeToString(make([]byte, 33)),
+		"one bad character": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA*",
+		"hex is not it":     hex.EncodeToString(make([]byte, 32)),
+	}
+	for name, key := range cases {
+		fixture := fmt.Sprintf(`{"sources": [{"host": "a", "key": "%s"}]}`, key)
+		_, err := LoadConfig(writeTemp(t, fixture))
+		if err == nil {
+			t.Errorf("%s: key accepted", name)
+		} else if strings.Contains(err.Error(), key) {
+			t.Errorf("%s: error quotes the key: %v", name, err)
 		}
 	}
 }
