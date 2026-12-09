@@ -51,6 +51,28 @@ func WithClientInfo(info string) Option {
 	return func(s *ESPHomeSource) { s.clientInfo = info }
 }
 
+// WithDiscovered marks a source found by discovery rather than configured.
+// Such a source is reported with Discovered set and gives up, instead of
+// retrying, when the device turns out not to be a usable Bluetooth proxy
+// or needs a key the source does not have: discovery also finds devices
+// that are not meant to be sources.
+func WithDiscovered() Option {
+	return func(s *ESPHomeSource) { s.discovered = true }
+}
+
+// WithFailure creates a source that does not connect at all: it reports
+// itself offline with err, for a discovered device that cannot be used as
+// configured (for example, it needs an encryption key that is missing).
+func WithFailure(err error) Option {
+	return func(s *ESPHomeSource) { s.failure = err }
+}
+
+// ErrNotProxy and ErrNoKey are the reasons a discovered source gives up.
+var (
+	ErrNotProxy = errors.New("not a Bluetooth proxy")
+	ErrNoKey    = errors.New("no key: the device uses API encryption; add its key to discovery.keys")
+)
+
 // DefaultClientInfo is the client description sent when no other is set.
 const DefaultClientInfo = "ble2homed"
 
@@ -80,6 +102,9 @@ type ESPHomeSource struct {
 	disconnectGrace time.Duration
 	pongFactor      float64 // timeouts without a pong, in keep-alive intervals
 
+	discovered bool  // found by discovery; see WithDiscovered
+	failure    error // see WithFailure
+
 	mu       sync.RWMutex
 	closed   bool
 	name     string // resolved source ID
@@ -89,6 +114,7 @@ type ESPHomeSource struct {
 	lastDrop time.Time
 
 	online   bool      // a session is subscribed to advertisements
+	gaveUp   bool      // the reconnect loop ended for good (discovered sources)
 	since    time.Time // last change of online
 	lastErr  string    // why the last session ended or failed
 	onChange func()
@@ -220,6 +246,10 @@ func (s *ESPHomeSource) stopping(ctx context.Context) bool {
 // run keeps a session alive until the source is stopped or ctx is cancelled.
 func (s *ESPHomeSource) run(ctx context.Context) {
 	defer s.wg.Done()
+	if s.failure != nil {
+		s.giveUp(s.failure)
+		return
+	}
 	backoff := s.minBackoff
 	for {
 		if s.stopping(ctx) {
@@ -229,6 +259,16 @@ func (s *ESPHomeSource) run(ctx context.Context) {
 		err := s.session(ctx)
 		if s.stopping(ctx) {
 			return
+		}
+		if s.discovered {
+			switch {
+			case errors.Is(err, ErrNoRawAdvertisements):
+				s.giveUp(fmt.Errorf("%w: %w", ErrNotProxy, err))
+				return
+			case errors.Is(err, ErrEncryptedTransport):
+				s.giveUp(ErrNoKey)
+				return
+			}
 		}
 		if s.setOffline(err) {
 			s.logDisconnect(err)
@@ -274,6 +314,43 @@ func (s *ESPHomeSource) setOffline(err error) bool {
 	return changed
 }
 
+// giveUp ends the reconnect loop of a discovered source for good: the
+// source stays in the list, offline with err, and is not retried.
+func (s *ESPHomeSource) giveUp(err error) {
+	s.mu.Lock()
+	s.gaveUp = true
+	s.mu.Unlock()
+	s.setOffline(err)
+	s.logger.Info().Str("addr", s.addr()).Str("device", s.ID()).Str("reason", err.Error()).
+		Msg("Discovered ESPHome device is not used as a source")
+}
+
+// GaveUp reports whether the source stopped trying to connect (only a
+// discovered source does, see WithDiscovered).
+func (s *ESPHomeSource) GaveUp() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.gaveUp
+}
+
+// Online reports whether a session is subscribed to advertisements.
+func (s *ESPHomeSource) Online() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.online
+}
+
+// Host is the configured address of the proxy, without the port.
+func (s *ESPHomeSource) Host() string { return s.cfg.Host }
+
+// DeviceMAC is the network MAC address the device reported in its last
+// DeviceInfo, as sent ("AA:BB:..."); empty before the first connection.
+func (s *ESPHomeSource) DeviceMAC() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.info.MACAddress
+}
+
 // OnStateChange registers fn, called after the proxy connected or
 // disconnected, or the reason of failed connection attempts changed.
 // It implements source.StateNotifier and must be called before Start.
@@ -299,6 +376,7 @@ func (s *ESPHomeSource) Status() types.SourceStatus {
 		FeatureFlags: s.info.BluetoothProxyFeatureFlags,
 		Encrypted:    len(s.key) > 0,
 		LastError:    s.lastErr,
+		Discovered:   s.discovered,
 	}
 	if st.Version == "" {
 		st.Version = s.hello.ServerInfo
@@ -370,6 +448,10 @@ func (s *ESPHomeSource) session(ctx context.Context) error {
 		return err
 	}
 	if info.BluetoothProxyFeatureFlags&FeatureRawAdvertisements == 0 {
+		// Keep what the device is, for the status list.
+		s.mu.Lock()
+		s.info, s.hello = info, hello
+		s.mu.Unlock()
 		return fmt.Errorf("%w (feature flags 0x%X)", ErrNoRawAdvertisements, info.BluetoothProxyFeatureFlags)
 	}
 	mode := ScannerModeActive

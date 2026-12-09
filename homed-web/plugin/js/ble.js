@@ -1,3 +1,89 @@
+// Pure formatting helpers of the BLE plugin. They return null when there is
+// nothing to show, so callers can fall back to the homed-web "empty" marker
+// (messages of older ble2homed versions have no rssi/source/sources).
+const BLEView =
+{
+    // Bits of the ESPHome Bluetooth proxy feature flags (BluetoothProxyFeature)
+    featureNames: ['passive scan', 'active connections', 'remote caching', 'pairing', 'cache clearing', 'raw advertisements', 'state and mode', 'connection params'],
+
+    escape(value)
+    {
+        return String(value).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[c]);
+    },
+
+    // Colour class for an RSSI value in dBm
+    rssiClass(rssi)
+    {
+        if (typeof rssi != 'number')
+            return null;
+
+        if (rssi >= -70)
+            return 'success';
+
+        return rssi >= -85 ? 'warning' : 'error';
+    },
+
+    rssi(rssi, unit = false)
+    {
+        let color = BLEView.rssiClass(rssi);
+
+        if (!color)
+            return null;
+
+        return '<span class="' + color + '">' + rssi + '</span>' + (unit ? ' dBm' : '');
+    },
+
+    source(id)
+    {
+        return id ? BLEView.escape(id) : null;
+    },
+
+    sourceType(type)
+    {
+        switch (type)
+        {
+            case 'local':   return 'adapter';
+            case 'esphome': return 'ESPHome';
+            default:        return type ? BLEView.escape(type) : null;
+        }
+    },
+
+    // Type of a source, with an "auto" mark for proxies found over mDNS
+    sourceKind(source)
+    {
+        let type = BLEView.sourceType(source.type);
+
+        if (!source.discovered)
+            return type;
+
+        return (type ?? '') + ' <span class="shade" title="found over mDNS">auto</span>';
+    },
+
+    featureList(flags)
+    {
+        return BLEView.featureNames.filter((name, bit) => flags & (1 << bit));
+    },
+
+    featureFlags(flags)
+    {
+        if (!flags)
+            return null;
+
+        return '<span title="' + BLEView.featureList(flags).join(', ') + '">0x' + flags.toString(16).toUpperCase() + '</span>';
+    },
+
+    rate(rate)
+    {
+        return typeof rate == 'number' ? rate.toFixed(1) : null;
+    },
+
+    device(source)
+    {
+        let list = [source.name, source.version, source.model].filter(item => item).map(item => BLEView.escape(item));
+        return list.length ? list.join(' ') : null;
+    }
+};
+
 class BLE extends DeviceService
 {
     static serviceName = 'ble';
@@ -12,6 +98,10 @@ class BLE extends DeviceService
 
     permitJoin = false;
     permitJoinBlink = false;
+
+    // Advertisement sources from status/ble (empty for older ble2homed)
+    sources = new Array();
+    page = null;
 
     constructor(controller, instance)
     {
@@ -68,6 +158,45 @@ class BLE extends DeviceService
                 infoCell.classList.add('left');
             }
         });
+
+        // Last advertisement of each source on the Sources page
+        document.querySelectorAll('.sourceList td.lastSeen').forEach(cell =>
+        {
+            if (!cell.dataset.value)
+                return;
+
+            let value = timeInterval(Date.now() / 1000 - cell.dataset.value);
+
+            if (cell.innerHTML != value)
+                cell.innerHTML = value;
+        });
+    }
+
+    // Shows the RSSI and the source of a device in the list and on its page
+    updateSignal(device)
+    {
+        let rssi = BLEView.rssi(device.rssi) ?? empty;
+        let source = BLEView.source(device.source) ?? empty;
+        let row = document.querySelector('tr[data-device="' + this.service + '/' + device.id + '"]');
+
+        if (row)
+        {
+            let cell = row.querySelector('.rssi');
+
+            if (cell && cell.innerHTML != rssi)
+                cell.innerHTML = rssi;
+
+            cell = row.querySelector('.source');
+
+            if (cell && cell.innerHTML != source)
+                cell.innerHTML = source;
+        }
+
+        if (this.device != device || !this.content.querySelector('.deviceInfo'))
+            return;
+
+        this.content.querySelector('.deviceInfo .signal').innerHTML = BLEView.rssi(device.rssi, true) ?? empty;
+        this.content.querySelector('.deviceInfo .advSource').innerHTML = source;
     }
 
 updatePage()
@@ -85,6 +214,10 @@ updatePage()
             this.names = message.names;
             this.version = message.version;
             this.permitJoin = message.permitJoin === true;
+            this.sources = Array.isArray(message.sources) ? message.sources : new Array();
+
+            if (this.controller.service == this.service && this.page == 'sources')
+                this.updateSourceList();
 
             if (!this.permitJoin)
                 this.permitJoinBlink = false;
@@ -129,13 +262,31 @@ updatePage()
 
             if (this.controller.service == this.service)
             {
-                if (check)
+                if (check && this.page != 'sources')
                     this.controller.showPage(this.service);
 
                 this.updatePage();
             }
 
             return;
+        }
+
+        // device/ble/<id> carries the best RSSI and source since ble2homed
+        // with several sources; older messages leave the values unknown.
+        if (list[0] == 'device')
+        {
+            let device = this.findDevice(this.instance ? list[3] : list[2]);
+
+            if (device && message)
+            {
+                if (typeof message.rssi == 'number')
+                    device.rssi = message.rssi;
+
+                if (message.source)
+                    device.source = message.source;
+
+                this.updateSignal(device);
+            }
         }
 
         super.parseMessage(list, message);
@@ -147,13 +298,15 @@ showPage(data)
         let list = data ? data.split('=') : new Array();
         let device;
 
-        menu.innerHTML  = '<span id="list"><i class="icon-list"></i> List</span>';
-        menu.innerHTML += '<span id="add"><i class="icon-plus"></i> Add</span>';
-        menu.innerHTML += '<span id="import" class="mobileHidden"><i class="icon-upload"></i> Import</span>';
+        menu.innerHTML  = '<span id="list"><i class="mdi-menu"></i> List</span>';
+        menu.innerHTML += '<span id="add"><i class="mdi-plus"></i> Add</span>';
+        menu.innerHTML += '<span id="import" class="mobileHidden"><i class="mdi-upload"></i> Import</span>';
+        menu.innerHTML += '<span id="sources"><i class="mdi-access-point-network"></i> Sources</span>';
         menu.innerHTML += '<span id="permitJoin"><i class="' + BLE.permitJoinIcon + '"></i> Permit Join</span>';
 
 menu.querySelector('#list').addEventListener('click', function() { this.controller.showPage(this.service); }.bind(this));
         menu.querySelector('#add').addEventListener('click', function() { this.showDeviceEdit(); }.bind(this));
+        menu.querySelector('#sources').addEventListener('click', function() { this.controller.showPage(this.service + '?sources'); }.bind(this));
         menu.querySelector('#permitJoin').addEventListener('click', function() { menu.querySelector('#permitJoin i').className = BLE.permitJoinIcon; this.serviceCommand({action: 'togglePermitJoin'}); }.bind(this));
 
         menu.querySelector('#import').addEventListener('click', function()
@@ -170,7 +323,11 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
         if (list[0] == 'device')
             device = this.devices[list[1]];
 
-        if (device)
+        this.page = list[0] == 'sources' ? 'sources' : null;
+
+        if (this.page == 'sources')
+            this.showSourceList();
+        else if (device)
             this.showDeviceInfo(device);
         else
             this.showDeviceList();
@@ -191,6 +348,7 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
 
             this.updateDeviceInfo(device);
             this.updateArrowButtons(device);
+            this.updateSignal(device);
 
             if (!device.info.active)
             {
@@ -257,7 +415,7 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
                 row.dataset.device = this.service + '/' + device.id;
                 row.addEventListener('click', function() { this.controller.showPage(this.service + '?device=' + device.id); }.bind(this));
 
-                for (let i = 0; i < 7; i++)
+                for (let i = 0; i < 9; i++)
                 {
                     let cell = row.insertCell();
 
@@ -284,14 +442,67 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
                         case 3: cell.innerHTML = this.parseValue(device.info, 'real'); cell.classList.add('center'); break;
                         case 4: cell.innerHTML = this.parseValue(device.info, 'discovery'); cell.classList.add('center', 'mobileHidden'); break;
                         case 5: cell.innerHTML = this.parseValue(device.info, 'cloud'); cell.classList.add('center', 'mobileHidden'); break;
-                        case 6: cell.innerHTML = empty; cell.classList.add('lastSeen', 'right'); break;
+                        case 6: cell.innerHTML = BLEView.source(device.source) ?? empty; cell.classList.add('source', 'mobileHidden'); break;
+                        case 7: cell.innerHTML = BLEView.rssi(device.rssi) ?? empty; cell.classList.add('rssi', 'center'); break;
+                        case 8: cell.innerHTML = empty; cell.classList.add('lastSeen', 'right'); break;
                     }
                 }
             });
 
-            table.querySelectorAll('th.sort').forEach(cell => cell.addEventListener('click', function() { sortTable(table, this.dataset.index); localStorage.setItem('homedBLESort', this.dataset.index); }) );
+            table.querySelectorAll('th.sort').forEach(cell => cell.addEventListener('click', function() { let once = cell.classList.contains('once'); sortTable(table, this.dataset.index, true, once); if (!once) localStorage.setItem('homedBLESort', this.dataset.index); }) );
             sortTable(table, localStorage.getItem('homedBLESort') ?? 0);
-            addTableSearch(table, 'devices', 'device', 7, [0, 1]);
+            addTableSearch(table, 'devices', 'device', 10, [0, 1, 6]);
+        });
+    }
+
+    showSourceList()
+    {
+        loadHTML('sourceList.html', this, this.content, function()
+        {
+            this.updateSourceList();
+        });
+    }
+
+    // Rebuilds the Sources table from the last status/ble message
+    updateSourceList()
+    {
+        let table = this.content.querySelector('.sourceList table');
+        let note = this.content.querySelector('.sourceList .emptyList');
+
+        if (!table)
+            return;
+
+        table.style.display = this.sources.length ? null : 'none';
+        note.style.display = this.sources.length ? 'none' : null;
+
+        let body = table.querySelector('tbody');
+        body.innerHTML = null;
+
+        this.sources.forEach(source =>
+        {
+            let row = body.insertRow();
+
+            row.dataset.source = source.id;
+            row.classList.add(source.online ? 'online' : 'offline');
+
+            for (let i = 0; i < 10; i++)
+            {
+                let cell = row.insertCell();
+
+                switch (i)
+                {
+                    case 0: cell.innerHTML = BLEView.escape(source.id); break;
+                    case 1: cell.innerHTML = BLEView.sourceKind(source) ?? empty; break;
+                    case 2: cell.innerHTML = source.host ? BLEView.escape(source.host) : empty; cell.classList.add('mobileHidden'); break;
+                    case 3: cell.innerHTML = '<i class="' + (source.online ? 'mdi-check-circle success' : 'mdi-close-circle error') + '" title="' + (source.online ? 'online' : 'offline') + '"></i>'; cell.classList.add('center'); break;
+                    case 4: cell.innerHTML = BLEView.device(source) ?? empty; cell.classList.add('mobileHidden'); break;
+                    case 5: cell.innerHTML = BLEView.featureFlags(source.featureFlags) ?? empty; cell.classList.add('center', 'mobileHidden'); break;
+                    case 6: cell.innerHTML = source.type == 'esphome' ? '<i class="' + (source.encrypted ? 'mdi-lock success' : 'mdi-lock-off-outline shade') + '" title="' + (source.encrypted ? 'encrypted' : 'plain') + '"></i>' : empty; cell.classList.add('center'); break;
+                    case 7: cell.innerHTML = BLEView.rate(source.rate) ?? empty; cell.classList.add('center'); break;
+                    case 8: cell.innerHTML = source.lastSeen ? timeInterval(Date.now() / 1000 - source.lastSeen) : empty; cell.dataset.value = source.lastSeen ?? ''; cell.classList.add('lastSeen', 'right'); break;
+                    case 9: cell.innerHTML = source.lastError ? '<span class="error">' + BLEView.escape(source.lastError) + '</span>' : empty; cell.classList.add('mobileHidden'); break;
+                }
+            }
         });
     }
 

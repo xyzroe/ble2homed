@@ -105,3 +105,17 @@ func TestMakeSourcesErrors(t *testing.T) {
 		t.Error("an invalid key must fail")
 	}
 }
+
+// With mDNS discovery on, an empty start is fine: the proxies come later.
+func TestMakeSourcesDiscoveryOnly(t *testing.T) {
+	off := false
+	disc := types.DiscoveryConfig{MDNS: true}
+	got, err := makeSources(&types.Config{BLE: types.BLEConfig{Enabled: &off}, Discovery: disc}, (&localFactory{}).open)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("discovery only: %v, %v", got, err)
+	}
+	f := localFactory{err: errors.New("no adapter")}
+	if _, err := makeSources(&types.Config{Discovery: disc}, f.open); err != nil {
+		t.Errorf("missing adapter with discovery: %v", err)
+	}
+}

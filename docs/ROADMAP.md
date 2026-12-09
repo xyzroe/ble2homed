@@ -68,8 +68,8 @@ PR [#7](https://github.com/xyzroe/ble2homed/pull/7). Проверено на 4 �
 ### 8. Упаковка и релизы — ⬜
 systemd/procd-юниты, пакеты (deb/ipk по необходимости), сборка arm v5/v6 для старых OpenWrt, README про ESPHome-источники.
 
-### 9. Веб-интерфейс (и mDNS) — 🔧 (сначала веб)
-Плагин `ble.js`: колонки proxy/RSSI, поле bindkey для BTHome, страница прокси со статусом. Автообнаружение прокси по mDNS `_esphomelib._tcp` (`sources: auto`).
+### 9. Веб-интерфейс (и mDNS) — 🔧 (PR feat/web-ui: веб + mDNS)
+Плагин `ble.js`: колонки proxy/RSSI, поле bindkey для BTHome, страница прокси со статусом. Автообнаружение прокси по mDNS `_esphomelib._tcp`: вместо `sources: auto` — отдельный блок `"discovery": {"mdns": true, ...}` (массив `sources` остаётся как был и работает вместе с ним).
 
 ### 10. Исправление найденных ошибок парсеров — ⬜
 По одному PR на каждую ошибку, подтверждённую в этапе 2: Eddystone TLM (поля температуры/батареи), Eddystone при 128-битном UUID сканера, шифрованный MiBeacon (v≤3 ключ, v≥4 AES-CCM).

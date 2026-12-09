@@ -19,6 +19,7 @@ import (
 	"github.com/avaksru/ble2homed/internal/history"
 	"github.com/avaksru/ble2homed/internal/mqtt"
 	"github.com/avaksru/ble2homed/internal/parser"
+	"github.com/avaksru/ble2homed/internal/proxydiscovery"
 	"github.com/avaksru/ble2homed/internal/source"
 	"github.com/avaksru/ble2homed/internal/web"
 	"github.com/avaksru/ble2homed/pkg/types"
@@ -293,6 +294,33 @@ func run(ctx context.Context, cfg *types.Config) error {
 	}
 	defer stopSources(sources)
 
+	// Proxies found over mDNS are added and removed while running.
+	if cfg.Discovery.MDNS {
+		manager := newDiscoveryManager(cfg, sources, func(p proxydiscovery.Proxy) {
+			if n, ok := p.(source.StateNotifier); ok {
+				n.OnStateChange(sourceStateChanged)
+			}
+			observe := monitor.Add(p)
+			if err := p.Start(ctx); err != nil {
+				log.Error().Err(err).Str("source", p.ID()).Msg("Failed to start discovered source")
+			}
+			go source.Run(ctx, p, log.Logger, func(adv types.Advertisement) {
+				observe()
+				handle(adv)
+			})
+			sourceStateChanged()
+		}, func(p proxydiscovery.Proxy) {
+			monitor.Remove(p)
+			p.Stop()
+			sourceStateChanged()
+		})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			manager.Run(ctx)
+		}()
+	}
+
 	// 7. Запускаем веб-сервер
 	webServer := web.NewServer(&cfg.Web, publisher, log.Logger)
 	if err := webServer.Start(); err != nil {
@@ -330,7 +358,7 @@ func makeSources(cfg *types.Config, newLocal func(*types.BLEConfig) (source.Sour
 	if cfg.LocalAdapterEnabled() {
 		local, err := newLocal(&cfg.BLE)
 		if err != nil {
-			if len(cfg.Sources) == 0 {
+			if len(cfg.Sources) == 0 && !cfg.Discovery.MDNS {
 				return nil, fmt.Errorf("failed to create BLE scanner: %w", err)
 			}
 			log.Warn().Err(err).Msg("Local BLE adapter is not available, using only ESPHome proxies")
@@ -346,10 +374,39 @@ func makeSources(cfg *types.Config, newLocal func(*types.BLEConfig) (source.Sour
 		}
 		sources = append(sources, proxy)
 	}
-	if len(sources) == 0 {
-		return nil, errors.New("no advertisement sources: configure \"sources\" or enable the local adapter")
+	if len(sources) == 0 && !cfg.Discovery.MDNS {
+		return nil, errors.New("no advertisement sources: configure \"sources\", \"discovery\" or enable the local adapter")
 	}
 	return sources, nil
+}
+
+// newDiscoveryManager creates the mDNS discovery of ESPHome proxies; the
+// configured proxies among sources are not added twice.
+func newDiscoveryManager(cfg *types.Config, sources []source.Source, add, remove func(proxydiscovery.Proxy)) *proxydiscovery.Manager {
+	var static []proxydiscovery.Static
+	for _, src := range sources {
+		if s, ok := src.(proxydiscovery.Static); ok {
+			static = append(static, s)
+		}
+	}
+	logger := log.Logger.With().Str("component", "mdns").Logger()
+	log.Info().Strs("interfaces", cfg.Discovery.Interfaces).Int("interval", cfg.Discovery.Interval).
+		Msg("mDNS discovery of ESPHome Bluetooth proxies is on")
+	return proxydiscovery.New(proxydiscovery.Options{
+		Config:  cfg.Discovery,
+		Browser: &proxydiscovery.MDNSBrowser{Interfaces: cfg.Discovery.Interfaces, Logger: logger},
+		Factory: func(c types.ESPHomeSourceConfig, failure error) (proxydiscovery.Proxy, error) {
+			opts := []esphome.Option{esphome.WithClientInfo("ble2homed " + version), esphome.WithDiscovered()}
+			if failure != nil {
+				opts = append(opts, esphome.WithFailure(failure))
+			}
+			return esphome.New(&c, log.Logger, opts...)
+		},
+		Static: static,
+		Add:    add,
+		Remove: remove,
+		Logger: logger,
+	})
 }
 
 // stopSources stops the sources that were created.

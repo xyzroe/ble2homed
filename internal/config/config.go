@@ -215,6 +215,9 @@ func validateConfig(config *types.Config) error {
 	if err := validateSources(config.Sources); err != nil {
 		return err
 	}
+	if err := config.Discovery.Normalize(); err != nil {
+		return err
+	}
 
 	return nil
 }

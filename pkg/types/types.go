@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -49,6 +50,8 @@ type Config struct {
 	// Sources are ESPHome Bluetooth proxies; the local adapter is used in
 	// addition to them unless BLE.Enabled is false.
 	Sources []ESPHomeSourceConfig `yaml:"sources" json:"sources"`
+	// Discovery finds more ESPHome Bluetooth proxies on the network.
+	Discovery DiscoveryConfig `yaml:"discovery" json:"discovery"`
 }
 
 // KnownDevice — информация об известном устройстве
@@ -126,6 +129,74 @@ type ESPHomeSourceConfig struct {
 	// `api.encryption` in ESPHome). A source without a key connects in
 	// plaintext.
 	Key string `yaml:"key" json:"key"`
+}
+
+// Defaults of the proxy discovery, in seconds.
+const (
+	DiscoveryDefaultInterval    = 60
+	DiscoveryMinInterval        = 10
+	DiscoveryDefaultForgetAfter = 3600
+)
+
+// DiscoveryConfig turns on the automatic discovery of ESPHome Bluetooth
+// proxies over mDNS (_esphomelib._tcp). Every device found is tried as a
+// source; devices that turn out not to be Bluetooth proxies are left alone.
+type DiscoveryConfig struct {
+	MDNS bool `yaml:"mdns" json:"mdns"`
+	// Interfaces are the network interfaces the queries are sent on; empty
+	// means the interface the system picks for multicast.
+	Interfaces []string `yaml:"interfaces" json:"interfaces"`
+	// Interval between two mDNS queries, in seconds.
+	Interval int `yaml:"interval" json:"interval"`
+	// ForgetAfter removes a discovered source that is offline and has not
+	// answered mDNS for this many seconds; -1 keeps it until a restart.
+	ForgetAfter int `yaml:"forget_after" json:"forget_after"`
+	// Include and Exclude are shell patterns (path.Match, case-insensitive)
+	// matched against the mDNS name of a device; an empty Include allows all.
+	Include []string `yaml:"include" json:"include"`
+	Exclude []string `yaml:"exclude" json:"exclude"`
+	// Keys are the base64 API encryption keys of the devices that use
+	// one, by mDNS name, friendly name or MAC address.
+	Keys map[string]string `yaml:"keys" json:"keys"`
+	// PassiveScan and Keepalive apply to every discovered source like the
+	// fields of the same name in a static source.
+	PassiveScan bool `yaml:"passive_scan" json:"passive_scan"`
+	Keepalive   int  `yaml:"keepalive" json:"keepalive"`
+}
+
+// Normalize fills in the defaults and validates the discovery settings.
+// The error never quotes a key.
+func (c *DiscoveryConfig) Normalize() error {
+	if !c.MDNS {
+		return nil
+	}
+	if c.Interval == 0 {
+		c.Interval = DiscoveryDefaultInterval
+	}
+	if c.Interval < DiscoveryMinInterval {
+		return fmt.Errorf("discovery: interval %d is below %d seconds", c.Interval, DiscoveryMinInterval)
+	}
+	if c.ForgetAfter == 0 {
+		c.ForgetAfter = DiscoveryDefaultForgetAfter
+	}
+	if c.ForgetAfter < -1 {
+		return fmt.Errorf("discovery: forget_after %d is invalid (seconds, or -1 to keep)", c.ForgetAfter)
+	}
+	for _, p := range append(append([]string{}, c.Include...), c.Exclude...) {
+		if _, err := path.Match(p, ""); err != nil {
+			return fmt.Errorf("discovery: bad pattern %q", p)
+		}
+	}
+	if c.Keepalive != 0 && (c.Keepalive < ESPHomeMinKeepalive || c.Keepalive > ESPHomeMaxKeepalive) {
+		return fmt.Errorf("discovery: keepalive %d is out of range %d-%d seconds",
+			c.Keepalive, ESPHomeMinKeepalive, ESPHomeMaxKeepalive)
+	}
+	for name, key := range c.Keys {
+		if _, err := (ESPHomeSourceConfig{Key: strings.TrimSpace(key)}).EncryptionKey(); err != nil {
+			return fmt.Errorf("discovery: key of %q: %w", name, err)
+		}
+	}
+	return nil
 }
 
 // Normalize trims the fields, fills in the defaults and validates the entry.
@@ -364,6 +435,8 @@ type SourceStatus struct {
 	LastSeen  int64   `json:"lastSeen,omitempty"` // Unix time of the last advertisement
 	Since     int64   `json:"since,omitempty"`    // Unix time of the last state change
 	LastError string  `json:"lastError,omitempty"`
+	// Discovered marks a proxy found over mDNS rather than configured.
+	Discovered bool `json:"discovered,omitempty"`
 }
 
 type ExposeCommon struct {
