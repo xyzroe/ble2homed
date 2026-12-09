@@ -3,7 +3,7 @@
 #
 #   scripts/release-assets.sh <artifacts-dir> <out-dir>
 #
-# Copies every *.tar.gz, *.ipk and *.deb from <artifacts-dir> (any depth) and
+# Copies every *.tar.gz, *.ipk, *.apk and *.deb from <artifacts-dir> (any depth) and
 # configs/homed-ble.conf to <out-dir>, writes <out-dir>/SHA256SUMS and prints a
 # Markdown table of binary and archive sizes (from the size-*.txt files of the
 # build jobs) to stdout.
@@ -17,7 +17,7 @@ IN=$1
 OUT=$2
 mkdir -p "$OUT"
 
-find "$IN" -type f \( -name '*.tar.gz' -o -name '*.ipk' -o -name '*.deb' \) -exec cp {} "$OUT/" \;
+find "$IN" -type f \( -name '*.tar.gz' -o -name '*.ipk' -o -name '*.apk' -o -name '*.deb' \) -exec cp {} "$OUT/" \;
 cp configs/homed-ble.conf "$OUT/"
 
 (
