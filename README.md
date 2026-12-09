@@ -16,42 +16,115 @@
 - Поддержка конфигурации в форматах YAML и JSON
 - Низкое потребление ресурсов
 
-## 🚀 Быстрый старт
+## 🚀 Installation
 
-### Установка
+Every build contains the `homed-ble` binary, the default configuration
+`homed-ble.conf` and the homed-web plugin. All variants install the same files:
 
-✅ Автоматическая установка одной командой:
+| Path | Contents |
+|---|---|
+| `/usr/bin/homed-ble` | the service binary |
+| `/etc/homed/homed-ble.conf` | configuration (JSON or YAML); kept on update and remove |
+| `/usr/share/homed-web/plugin/` | homed-web plugin (`js/ble.js`, `html/ble/`) |
+| `/etc/init.d/homed-ble` (OpenWrt) or `homed-ble.service` (systemd) | the service, enabled and started |
+| `/opt/homed-ble/database.json` | device database (`database_path`), created at runtime |
 
-**Для обычного Linux (Debian, Ubuntu и т.д.):**
-```bash
-curl -s https://raw.githubusercontent.com/avaksru/ble2homed/master/install.sh | sudo sh
+The plugin needs homed-web with plugin support (it loads `plugin/js`); it was
+checked with homed-web 2.25.2, homed-web 2.9.4 has no plugin support. Reload the
+web page after installing. Without homed-web the plugin files do no harm.
+
+### Releases and nightly builds
+
+- [Releases](https://github.com/avaksru/ble2homed/releases): tagged versions `v*`.
+- [`nightly`](https://github.com/avaksru/ble2homed/releases/tag/nightly): a
+  pre-release rebuilt from every commit to `main` (the `nightly` tag is moved to
+  that commit). Its notes list the commit, date, version (`homed-ble -version`
+  prints `nightly-<date>-<commit>`) and the binary sizes. It may be unstable.
+
+Assets of a release:
+
+- `ble2homed-linux-<arch>.tar.gz` for amd64, arm64, armv7, mips, mipsle (both
+  softfloat), mips64, riscv64, ppc64le, s390x: `homed-ble`, `homed-ble.conf`,
+  `homed-web/`;
+- `homed-ble_<version>_<arch>.ipk` for OpenWrt;
+- `homed-ble_<version>_<arch>.deb` for Debian/Ubuntu (amd64, arm64, armhf);
+- `SHA256SUMS`: `sha256sum -c SHA256SUMS --ignore-missing`.
+
+### OpenWrt (.ipk)
+
+Find your package architecture with `opkg print-architecture` (the line with the
+highest priority, e.g. `arm_cortex-a7_neon-vfpv4`), download the matching `.ipk`
+and install it:
+
+```sh
+opkg install /tmp/homed-ble_*_arm_cortex-a7_neon-vfpv4.ipk
+logread -e homed-ble            # log
+/etc/init.d/homed-ble restart   # after editing /etc/homed/homed-ble.conf
+opkg remove homed-ble           # an edited configuration is kept
 ```
 
-**Для OpenWrt:**
-```bash
-curl -s https://raw.githubusercontent.com/avaksru/ble2homed/master/install.sh | sh
+Packages are built for x86_64, aarch64 (`generic`, `cortex-a53/a72/a76`), ARMv7
+with VFP (`arm_cortex-a5/a7/a8/a9/a15`), `mips_24kc`, `mips_mips32`,
+`mipsel_24kc`, `mipsel_74kc` and `mipsel_mips32`. They are built in CI without the
+OpenWrt SDK (`tools/mkpkg`) and work with opkg (OpenWrt up to 24.10; OpenWrt 25
+uses apk instead). For other targets use `install.sh` or the archive. An update
+keeps an edited `/etc/homed/homed-ble.conf` and puts the new default next to it as
+`homed-ble.conf-opkg`.
+
+### Debian / Ubuntu (.deb)
+
+```sh
+sudo apt install ./homed-ble_*_arm64.deb
+journalctl -u homed-ble -f
+sudo apt remove homed-ble       # keeps the configuration; purge removes it
 ```
 
-Скомпилировать из исходников:
-```bash
-git clone https://github.com/avaksru/ble2homed.git
-cd ble2homed
-go build -o ble2homed ./cmd/ble2homed/
+### install.sh (any Linux with systemd, or OpenWrt)
+
+```sh
+# latest release (falls back to nightly when the repository has no release)
+curl -fsSL https://raw.githubusercontent.com/avaksru/ble2homed/master/install.sh | sh
+# nightly build or a given release; on systemd hosts run it with sudo
+curl -fsSL https://raw.githubusercontent.com/avaksru/ble2homed/master/install.sh | sudo sh -s -- --version nightly
+# remove (the configuration is kept unless --purge is given)
+sh install.sh uninstall
 ```
 
-Или скачать готовый бинарник со страницы [релизов](https://github.com/avaksru/ble2homed/releases).
+Options (or environment variables): `--repo OWNER/NAME` (`REPO`, default
+`avaksru/ble2homed`, e.g. a fork), `--version latest|nightly|<tag>` (`VERSION`),
+`--no-start`, `--purge`, `--force`. The script picks the archive for the machine
+(`uname -m`; MIPS byte order from the ELF header), checks it against
+`SHA256SUMS`, never overwrites an existing `/etc/homed/homed-ble.conf`, copies the
+plugin when `/usr/share/homed-web` exists and sets up a systemd or procd service.
+It needs `curl` or `wget` with HTTPS. It refuses to touch an installation made from
+an `.ipk`/`.deb` package (use the package manager).
 
-### Запуск
+### Configuration in short
 
-```bash
-# С конфигом по умолчанию
-./ble2homed
+Edit `/etc/homed/homed-ble.conf` and restart the service:
 
-# С указанием пути к конфигу
-./ble2homed -config /etc/ble2homed/config.yaml
+- `mqtt_host`, `mqtt.username`, `mqtt.password` and a unique `mqtt.client_id`
+  (see [Authorization in the MQTT broker](#авторизация-в-mqtt-брокере));
+- advertisement sources: the local adapter (`ble`), ESPHome proxies in `sources`
+  and/or `discovery` (mDNS) — see [ESPHome Bluetooth proxies](#esphome-bluetooth-proxies),
+  [Automatic discovery](#automatic-discovery-of-proxies-mdns) and
+  [Several sources](#several-sources-local-adapter-plus-proxies-or-proxies-only)
+  for the two setups (local adapter + proxies, or proxies only);
+- the default configuration logs to stderr (`log.file_path` is empty), which ends
+  up in `logread` / `journalctl`.
 
-# Показать версию
-./ble2homed -version
+### Build from source
+
+Go 1.22 or newer:
+
+```sh
+git clone https://github.com/avaksru/ble2homed.git && cd ble2homed
+go build -o homed-ble ./cmd/ble2homed
+# cross-compile, e.g. for a MIPS little-endian router
+CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -trimpath -ldflags "-s -w" -o homed-ble ./cmd/ble2homed
+# packages for one target: scripts/package.sh linux-mipsle homed-ble 2.0.0 dist
+./homed-ble -config /etc/homed/homed-ble.conf
+./homed-ble -version
 ```
 
 ## ⚙️ Конфигурация
@@ -273,8 +346,8 @@ change) are Unix times.
 
 ### homed-web plugin
 
-`homed-web/plugin` is a plugin for the HOMEd web interface (`install.sh` copies it to
-`/usr/share/homed-web/plugin`). It needs a homed-web version that loads plugins from
+`homed-web/plugin` is a plugin for the HOMEd web interface (`install.sh` and the
+`.ipk`/`.deb` packages install it to `/usr/share/homed-web/plugin`). It needs a homed-web version that loads plugins from
 `plugin/js` (`registerPlugin`): it was checked with homed-web 2.25.2; homed-web 2.9.4
 has no plugin support. Reload the page after installing it.
 
