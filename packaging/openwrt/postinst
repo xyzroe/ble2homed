@@ -1,0 +1,7 @@
+#!/bin/sh
+# Enable and (re)start the service on the target; skip in image builds.
+[ -n "$IPKG_INSTROOT" ] && exit 0
+/etc/init.d/homed-ble enable
+/etc/init.d/homed-ble stop 2>/dev/null
+/etc/init.d/homed-ble start
+exit 0
