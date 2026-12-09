@@ -155,7 +155,20 @@ type ParsedValue struct {
 	Timestamp time.Time   `json:"timestamp"`
 }
 
-// Advertisement — данные из BLE advertising
+// AddrType — тип BLE-адреса устройства
+type AddrType uint8
+
+const (
+	AddrPublic AddrType = iota // публичный адрес (по умолчанию)
+	AddrRandom                 // случайный (random static / private)
+)
+
+// Advertisement — данные из BLE advertising.
+//
+// Источник заполняет либо разобранные поля (Name, Manufacturer, ServiceData),
+// как LocalSource через BlueZ, либо Raw — сырые AD-структуры (до 62 байт:
+// advertising + scan response), из которых поля восстанавливает
+// internal/advdata.
 type Advertisement struct {
 	Addr         string
 	Name         string
@@ -163,6 +176,11 @@ type Advertisement struct {
 	Manufacturer []byte
 	ServiceData  []ServiceData
 	Services     []string
+
+	AddrType AddrType  // тип адреса
+	Raw      []byte    // сырые AD-структуры, nil если источник их не даёт
+	SourceID string    // идентификатор источника ("local", имя прокси)
+	Time     time.Time // время приёма пакета источником
 }
 
 // ServiceData — данные сервиса из advertising
