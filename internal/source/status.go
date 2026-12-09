@@ -29,14 +29,20 @@ type StateNotifier interface {
 const minRateInterval = 5 * time.Second
 
 // Monitor counts the advertisements of every source and builds the source
-// list for status/ble. It is safe for concurrent use.
+// list for status/ble. Sources can be added and removed while it runs (the
+// proxies found by discovery). It is safe for concurrent use.
 type Monitor struct {
-	sources  []Source
-	counters []sourceCounter
-	now      func() time.Time
+	static []*monitorEntry // the sources given to NewMonitor, for Observe
+	now    func() time.Time
 
 	mu      sync.Mutex
-	lastSig string // state signature of the last Changed call
+	entries []*monitorEntry // every source, in the order of the status list
+	lastSig string          // state signature of the last Changed call
+}
+
+type monitorEntry struct {
+	src Source
+	sourceCounter
 }
 
 type sourceCounter struct {
@@ -51,26 +57,54 @@ type sourceCounter struct {
 
 // NewMonitor creates a monitor for the sources, indexed as in the slice.
 func NewMonitor(sources []Source) *Monitor {
-	now := time.Now()
-	m := &Monitor{
-		sources:  sources,
-		counters: make([]sourceCounter, len(sources)),
-		now:      time.Now,
-	}
-	for i := range m.counters {
-		m.counters[i].prevAt = now
+	m := &Monitor{now: time.Now}
+	for _, src := range sources {
+		m.static = append(m.static, m.add(src))
 	}
 	return m
 }
 
-// Observe counts an advertisement received from the source with index i.
+func (m *Monitor) add(src Source) *monitorEntry {
+	e := &monitorEntry{src: src}
+	e.prevAt = m.now()
+	m.mu.Lock()
+	m.entries = append(m.entries, e)
+	m.mu.Unlock()
+	return e
+}
+
+// Add appends a source to the list and returns the function that counts
+// its advertisements (the Observe of that source).
+func (m *Monitor) Add(src Source) func() {
+	e := m.add(src)
+	return func() { m.observe(e) }
+}
+
+// Remove drops a source added with Add (or given to NewMonitor) from the
+// list. Its counters are lost.
+func (m *Monitor) Remove(src Source) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, e := range m.entries {
+		if e.src == src {
+			m.entries = append(m.entries[:i:i], m.entries[i+1:]...)
+			return
+		}
+	}
+}
+
+// Observe counts an advertisement received from the source with index i
+// in the slice given to NewMonitor.
 func (m *Monitor) Observe(i int) {
-	if i < 0 || i >= len(m.counters) {
+	if i < 0 || i >= len(m.static) {
 		return
 	}
-	c := &m.counters[i]
-	c.total.Add(1)
-	c.lastSeen.Store(m.now().Unix())
+	m.observe(m.static[i])
+}
+
+func (m *Monitor) observe(e *monitorEntry) {
+	e.total.Add(1)
+	e.lastSeen.Store(m.now().Unix())
 }
 
 // Snapshot returns the state of all sources in configuration order.
@@ -82,8 +116,9 @@ func (m *Monitor) Snapshot() []types.SourceStatus {
 
 func (m *Monitor) snapshot() []types.SourceStatus {
 	now := m.now()
-	out := make([]types.SourceStatus, len(m.sources))
-	for i, src := range m.sources {
+	out := make([]types.SourceStatus, len(m.entries))
+	for i, e := range m.entries {
+		src := e.src
 		st := types.SourceStatus{ID: src.ID(), Online: true}
 		if r, ok := src.(StatusReporter); ok {
 			st = r.Status()
@@ -91,7 +126,7 @@ func (m *Monitor) snapshot() []types.SourceStatus {
 				st.ID = src.ID()
 			}
 		}
-		c := &m.counters[i]
+		c := &e.sourceCounter
 		total := c.total.Load()
 		if elapsed := now.Sub(c.prevAt); elapsed >= minRateInterval {
 			c.rate = float64(total-c.prevTotal) / elapsed.Seconds()
@@ -139,6 +174,9 @@ func StateSignature(list []types.SourceStatus) string {
 		b = append(b, 0, byte(s.FeatureFlags>>24), byte(s.FeatureFlags>>16), byte(s.FeatureFlags>>8), byte(s.FeatureFlags))
 		if s.Encrypted {
 			b = append(b, 'e')
+		}
+		if s.Discovered {
+			b = append(b, 'd')
 		}
 		b = append(b, '\n')
 	}

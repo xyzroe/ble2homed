@@ -48,8 +48,8 @@ func TestMonitorSnapshot(t *testing.T) {
 	m := NewMonitor([]Source{plain, proxy})
 	c := newClock()
 	m.now = c.now
-	for i := range m.counters {
-		m.counters[i].prevAt = c.t
+	for _, e := range m.entries {
+		e.prevAt = c.t
 	}
 
 	for i := 0; i < 50; i++ {
@@ -149,5 +149,34 @@ func TestTwoSourcesThroughMerger(t *testing.T) {
 	}
 	if id, _, _ := merger.Best("A4:C1:38:00:00:01"); id != "b" {
 		t.Errorf("best source = %s, want b", id)
+	}
+}
+
+func TestMonitorAddRemove(t *testing.T) {
+	static := newFake()
+	m := NewMonitor([]Source{static})
+	found := &statusSource{fakeSource: fakeSource{ch: make(chan types.Advertisement)}, id: "found", online: true}
+	observe := m.Add(found)
+	observe()
+	observe()
+	m.Observe(0)
+	got := m.Snapshot()
+	if len(got) != 2 || got[0].ID != "fake" || got[1].ID != "found" || got[1].Total != 2 || got[0].Total != 1 {
+		t.Fatalf("after Add: %+v", got)
+	}
+	if !m.Changed() {
+		t.Error("first Changed after Add = false")
+	}
+	m.Remove(found)
+	observe() // a late advertisement of a removed source is harmless
+	if got := m.Snapshot(); len(got) != 1 || got[0].ID != "fake" {
+		t.Fatalf("after Remove: %+v", got)
+	}
+	if !m.Changed() {
+		t.Error("Changed after Remove = false")
+	}
+	m.Remove(found) // removing twice is a no-op
+	if len(m.Snapshot()) != 1 {
+		t.Error("second Remove changed the list")
 	}
 }
