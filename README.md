@@ -208,6 +208,24 @@ offline and refreshed every minute:
 deduplication, `total` the count since start, `lastSeen` and `since` (last state
 change) are Unix times.
 
+### homed-web plugin
+
+`homed-web/plugin` is a plugin for the HOMEd web interface (`install.sh` copies it to
+`/usr/share/homed-web/plugin`). It needs a homed-web version that loads plugins from
+`plugin/js` (`registerPlugin`): it was checked with homed-web 2.25.2; homed-web 2.9.4
+has no plugin support. Reload the page after installing it.
+
+- **Device list** — `Source` (the best source of the device), `RSSI` (green from
+  -70 dBm up, orange down to -85 dBm, red below) and `Seen` columns.
+- **Device page** — source, RSSI and last seen.
+- **Sources** (menu) — the sources from `status/ble`: online state, type, proxy
+  host, ESPHome name/version/model, feature flags (hover for the decoded list),
+  Noise encryption, advertisements per second, last advertisement and last error.
+  It is rebuilt on every `status/ble` message (on state changes and every minute).
+
+Messages of older ble2homed versions without `rssi`, `source` or `sources` show an
+empty value. Tests of the formatting helpers: `node --test test/web/`.
+
 ### Интервалы BLE-сканирования
 
 Параметры задаются в секундах:
