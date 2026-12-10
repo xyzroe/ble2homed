@@ -393,11 +393,11 @@ jobs:
           # An edited config survives reinstall and remove (it is a conffile).
           echo '# local edit' | sudo tee -a /etc/homed/homed-ble.conf >/dev/null
           sudo dpkg -i "$DEB"
-          grep -q '# local edit' /etc/homed/homed-ble.conf
+          sudo grep -q '# local edit' /etc/homed/homed-ble.conf
           sudo dpkg -r homed-ble
           test ! -e /usr/bin/homed-ble
           test ! -e /lib/systemd/system/homed-ble.service
-          grep -q '# local edit' /etc/homed/homed-ble.conf
+          sudo grep -q '# local edit' /etc/homed/homed-ble.conf
           sudo dpkg --purge homed-ble
           test ! -e /etc/homed/homed-ble.conf
           test ! -e /usr/share/homed-web/plugin
