@@ -61,6 +61,8 @@ NAME=homed-ble
 CONF=/etc/homed/homed-ble.conf
 DESC="BLE to MQTT bridge for HOMEd (ble2homed): local HCI adapter and ESPHome Bluetooth proxies"
 HOMEPAGE="https://github.com/avaksru/ble2homed"
+# Static Go binary: only libc/procd from the base system; no homed-qt.
+IPK_DEPENDS="libc"
 
 ROOT=$(pwd)
 TMP=$(mktemp -d)
@@ -73,20 +75,31 @@ stage() {
 	cp "$BINARY" "$1/usr/bin/$NAME"
 	chmod 755 "$1/usr/bin/$NAME"
 	cp "$ROOT/configs/homed-ble.conf" "$1$CONF"
-	chmod 644 "$1$CONF"
+	# The config holds the MQTT password: root only (as install.sh does).
+	chmod 600 "$1$CONF"
 	cp -R "$ROOT/homed-web/plugin" "$1/usr/share/homed-web/"
+}
+
+# stage_luci <dir>: LuCI page "HOMEd -> BLE" (OpenWrt only), shipped inside the
+# package like the other HOMEd services do.
+stage_luci() {
+	mkdir -p "$1/usr/share/luci/menu.d" "$1/usr/share/rpcd/acl.d" "$1/www/luci-static/resources/view/homed"
+	install -m 644 "$ROOT/packaging/luci/luci-app-homed-ble.menu.json" "$1/usr/share/luci/menu.d/luci-app-homed-ble.json"
+	install -m 644 "$ROOT/packaging/luci/luci-app-homed-ble.acl.json" "$1/usr/share/rpcd/acl.d/luci-app-homed-ble.json"
+	install -m 644 "$ROOT/packaging/luci/ble.js" "$1/www/luci-static/resources/view/homed/ble.js"
 }
 
 (cd "$ROOT" && go build -o "$TMP/mkpkg" ./tools/mkpkg)
 
 stage "$TMP/ipk"
+stage_luci "$TMP/ipk"
 mkdir -p "$TMP/ipk/etc/init.d"
 cp "$ROOT/packaging/openwrt/homed-ble.init" "$TMP/ipk/etc/init.d/$NAME"
 chmod 755 "$TMP/ipk/etc/init.d/$NAME"
 for arch in $IPK_ARCHS; do
 	"$TMP/mkpkg" -format ipk -root "$TMP/ipk" -scripts "$ROOT/packaging/openwrt" \
-		-name "$NAME" -version "$VERSION" -arch "$arch" -conffiles "$CONF" \
-		-description "$DESC" -homepage "$HOMEPAGE" \
+		-name "$NAME" -version "$VERSION" -arch "$arch" -conffiles "$CONF" -private "$CONF" \
+		-description "$DESC" -homepage "$HOMEPAGE" -depends "$IPK_DEPENDS" \
 		-out "$OUT/${NAME}_${VERSION}_${arch}.ipk"
 	echo "$OUT/${NAME}_${VERSION}_${arch}.ipk"
 done
@@ -106,7 +119,7 @@ if [ -n "${APK:-}" ]; then
 	for arch in $IPK_ARCHS; do
 		"$APK" mkpkg --files "$TMP/ipk" \
 			--info "name:$NAME" --info "version:$AVERSION" --info "arch:$arch" \
-			--info "description:$DESC" --info "url:$HOMEPAGE" --info "origin:$NAME" \
+			--info "description:$DESC" --info "url:$HOMEPAGE" --info "origin:$NAME" --info "depends:libc" \
 			--script "post-install:$ROOT/packaging/openwrt/postinst" \
 			--script "post-upgrade:$ROOT/packaging/openwrt/postinst" \
 			--script "pre-deinstall:$ROOT/packaging/openwrt/prerm" \
@@ -124,7 +137,7 @@ if [ -n "$DEB_ARCH" ]; then
 	cp "$ROOT/packaging/systemd/homed-ble.service" "$TMP/deb/lib/systemd/system/"
 	chmod 644 "$TMP/deb/lib/systemd/system/homed-ble.service"
 	"$TMP/mkpkg" -format deb -root "$TMP/deb" -scripts "$ROOT/packaging/debian" \
-		-name "$NAME" -version "$VERSION" -arch "$DEB_ARCH" -conffiles "$CONF" \
+		-name "$NAME" -version "$VERSION" -arch "$DEB_ARCH" -conffiles "$CONF" -private "$CONF" \
 		-description "$DESC" -homepage "$HOMEPAGE" \
 		-out "$OUT/${NAME}_${VERSION}_${DEB_ARCH}.deb"
 	echo "$OUT/${NAME}_${VERSION}_${DEB_ARCH}.deb"
