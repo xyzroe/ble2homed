@@ -189,6 +189,7 @@ func run(ctx context.Context, cfg *types.Config) error {
 	monitor := source.NewMonitor(sources)
 	merger := source.NewMerger(source.MergerConfig{})
 	publisher.SetSourceStatus(monitor.Snapshot)
+	publisher.SetDeviceLinks(merger.Links)
 
 	// Обработчик advertising данных
 	handleAdv := func(adv types.Advertisement) {

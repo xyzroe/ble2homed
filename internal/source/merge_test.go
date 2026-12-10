@@ -215,3 +215,30 @@ func TestMergerForgetsOldDevices(t *testing.T) {
 		t.Errorf("%d devices tracked, want 1", len(m.devices))
 	}
 }
+
+func TestMergerLinksListFreshSources(t *testing.T) {
+	c := newClock()
+	m := testMerger(c)
+	if m.Links("a4:c1:38:00:00:01") != nil {
+		t.Fatal("an unknown device has links")
+	}
+	a := advert("proxy-a", -70, 0x40, 0x01)
+	b := advert("local", -81, 0x40, 0x02)
+	m.Accept(&a)
+	m.Accept(&b)
+
+	// The MAC is matched regardless of case and separator.
+	links := m.Links("a4-c1-38-00-00-01")
+	if len(links) != 2 || links["proxy-a"] != -70 || links["local"] != -81 {
+		t.Fatalf("links = %v", links)
+	}
+
+	// A source silent for linkWindow no longer hears the device.
+	c.add(linkWindow)
+	a2 := advert("proxy-a", -60, 0x40, 0x03)
+	m.Accept(&a2)
+	links = m.Links("A4:C1:38:00:00:01")
+	if len(links) != 1 || links["proxy-a"] != -60 {
+		t.Errorf("after local went stale links = %v", links)
+	}
+}
