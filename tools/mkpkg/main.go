@@ -43,6 +43,7 @@ type Package struct {
 	Depends     string
 	Section     string
 	Conffiles   []string // absolute paths inside the package
+	Private     []string // absolute paths packed with mode 0600
 	Root        string   // staged file tree
 	ScriptsDir  string   // optional: postinst, prerm, postrm, preinst
 	ModTime     time.Time
@@ -52,7 +53,7 @@ var scriptNames = []string{"preinst", "postinst", "prerm", "postrm"}
 
 func main() {
 	var p Package
-	var conffiles, out string
+	var conffiles, private, out string
 	var epoch int64
 	flag.StringVar(&p.Format, "format", "ipk", "package format: ipk or deb")
 	flag.StringVar(&p.Name, "name", "", "package name")
@@ -63,6 +64,7 @@ func main() {
 	flag.StringVar(&p.Homepage, "homepage", "", "Homepage field (optional)")
 	flag.StringVar(&p.Depends, "depends", "", "Depends field (optional)")
 	flag.StringVar(&p.Section, "section", "net", "Section field")
+	flag.StringVar(&private, "private", "", "comma-separated files packed with mode 0600 (absolute paths)")
 	flag.StringVar(&conffiles, "conffiles", "", "comma-separated conffiles (absolute paths)")
 	flag.StringVar(&p.Root, "root", "", "staged root directory")
 	flag.StringVar(&p.ScriptsDir, "scripts", "", "directory with maintainer scripts (optional)")
@@ -72,6 +74,9 @@ func main() {
 
 	if conffiles != "" {
 		p.Conffiles = strings.Split(conffiles, ",")
+	}
+	if private != "" {
+		p.Private = strings.Split(private, ",")
 	}
 	p.ModTime = time.Unix(epoch, 0)
 	if out == "" {
@@ -194,6 +199,16 @@ func (t *tarWriter) close() ([]byte, error) {
 	return t.buf.Bytes(), nil
 }
 
+// isPrivate reports whether path (absolute) must be packed with mode 0600.
+func (p Package) isPrivate(path string) bool {
+	for _, f := range p.Private {
+		if f == path {
+			return true
+		}
+	}
+	return false
+}
+
 // dataTar packs the root tree. It returns the archive, the installed size in
 // bytes and the md5sums file contents (used by .deb).
 func (p Package) dataTar() ([]byte, int64, []byte, error) {
@@ -240,6 +255,8 @@ func (p Package) dataTar() ([]byte, int64, []byte, error) {
 			mode := int64(0o644)
 			if fi.Mode()&0o111 != 0 {
 				mode = 0o755
+			} else if p.isPrivate("/" + strings.TrimPrefix(rel, "./")) {
+				mode = 0o600 // e.g. the config with the MQTT password
 			}
 			size += int64(len(b))
 			fmt.Fprintf(&sums, "%x  %s\n", md5.Sum(b), rel)
@@ -272,6 +289,7 @@ func (p Package) Control(installedSize int64) string {
 		field("Priority", "optional")
 		field("Installed-Size", strconv.FormatInt((installedSize+1023)/1024, 10)) // KiB
 	} else {
+		field("Priority", "standard")                                 // as the other HOMEd packages
 		field("Installed-Size", strconv.FormatInt(installedSize, 10)) // bytes, as ipkg-build
 	}
 	field("Maintainer", p.Maintainer)
