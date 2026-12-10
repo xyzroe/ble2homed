@@ -1,6 +1,6 @@
 // Pure formatting helpers of the BLE plugin. They return null when there is
 // nothing to show, so callers can fall back to the homed-web "empty" marker
-// (messages of older ble2homed versions have no rssi/source/sources).
+// (messages of older ble2homed versions have no rssi/source/sources/links).
 const BLEView =
 {
     // Bits of the ESPHome Bluetooth proxy feature flags (BluetoothProxyFeature)
@@ -70,6 +70,51 @@ const BLEView =
             return null;
 
         return '<span title="' + BLEView.featureList(flags).join(', ') + '">0x' + flags.toString(16).toUpperCase() + '</span>';
+    },
+
+    // RSSI of a device: the "rssi" expose value of any endpoint
+    deviceRssi(device)
+    {
+        for (let endpoint of Object.values(device?.endpoints ?? {}))
+            if (typeof endpoint?.properties?.rssi == 'number')
+                return endpoint.properties.rssi;
+
+        return null;
+    },
+
+    // Nodes and links of the map: the local adapter (type 0), the proxies
+    // (type 1) and the active devices (type 2); a link means the source
+    // hears the device, with the averaged RSSI it reports. Devices from
+    // older ble2homed versions have no links and are drawn alone.
+    mapData(devices, sources)
+    {
+        let data = {nodes: new Array(), links: new Array()};
+        let known = new Set();
+
+        function addSource(id, type, online)
+        {
+            if (known.has(id))
+                return;
+
+            known.add(id);
+            data.nodes.push({id: 'source:' + id, name: id, type: type == 'local' ? 0 : 1, online: online});
+        }
+
+        (sources ?? []).forEach(source => { if (source?.id) addSource(source.id, source.type, source.online); });
+
+        Object.values(devices ?? {}).filter(device => !device.info?.hasOwnProperty('active') || device.info.active).forEach(device =>
+        {
+            data.nodes.push({id: 'device:' + device.id, name: device.info?.name ?? device.id, type: 2, device: device.id});
+
+            Object.entries(device.info?.links ?? {}).forEach(([id, rssi]) =>
+            {
+                // A source that left the list since the device was heard
+                addSource(id, id == 'local' ? 'local' : 'esphome', false);
+                data.links.push({source: 'source:' + id, target: 'device:' + device.id, rssi: typeof rssi == 'number' ? rssi : null});
+            });
+        });
+
+        return data;
     },
 
     rate(rate)
@@ -175,7 +220,8 @@ class BLE extends DeviceService
     // Shows the RSSI and the source of a device in the list and on its page
     updateSignal(device)
     {
-        let rssi = BLEView.rssi(device.rssi) ?? empty;
+        let value = BLEView.deviceRssi(device);
+        let rssi = BLEView.rssi(value) ?? empty;
         let source = BLEView.source(device.source) ?? empty;
         let row = document.querySelector('tr[data-device="' + this.service + '/' + device.id + '"]');
 
@@ -192,10 +238,18 @@ class BLE extends DeviceService
                 cell.innerHTML = source;
         }
 
+        // The RSSI is shown once, as the rssi expose; colour its value
+        document.querySelectorAll('tr[data-device="' + this.service + '/' + device.id + '"] td.value[data-property="rssi"]').forEach(cell =>
+        {
+            cell.classList.remove('success', 'warning', 'error');
+
+            if (BLEView.rssiClass(value))
+                cell.classList.add(BLEView.rssiClass(value));
+        });
+
         if (this.device != device || !this.content.querySelector('.deviceInfo'))
             return;
 
-        this.content.querySelector('.deviceInfo .signal').innerHTML = BLEView.rssi(device.rssi, true) ?? empty;
         this.content.querySelector('.deviceInfo .advSource').innerHTML = source;
     }
 
@@ -271,25 +325,27 @@ updatePage()
             return;
         }
 
-        // device/ble/<id> carries the best RSSI and source since ble2homed
-        // with several sources; older messages leave the values unknown.
+        // device/ble/<id> carries the best source since ble2homed with
+        // several sources (older messages: unknown). The RSSI comes only
+        // from the rssi expose (fd/ble/<id>); an rssi in device/ble/<id> of
+        // older versions is ignored.
         if (list[0] == 'device')
         {
             let device = this.findDevice(this.instance ? list[3] : list[2]);
 
-            if (device && message)
-            {
-                if (typeof message.rssi == 'number')
-                    device.rssi = message.rssi;
-
-                if (message.source)
-                    device.source = message.source;
-
-                this.updateSignal(device);
-            }
+            if (device && message?.source)
+                device.source = message.source;
         }
 
         super.parseMessage(list, message);
+
+        if (list[0] == 'device' || (list[0] == 'fd' && typeof message?.rssi == 'number'))
+        {
+            let device = this.findDevice(this.instance ? list[3] : list[2]);
+
+            if (device)
+                this.updateSignal(device);
+        }
     }
 
 showPage(data)
@@ -302,10 +358,12 @@ showPage(data)
         menu.innerHTML += '<span id="add"><i class="mdi-plus"></i> Add</span>';
         menu.innerHTML += '<span id="import" class="mobileHidden"><i class="mdi-upload"></i> Import</span>';
         menu.innerHTML += '<span id="sources"><i class="mdi-access-point-network"></i> Sources</span>';
+        menu.innerHTML += '<span id="map"><i class="mdi-asterisk"></i> Map</span>';
         menu.innerHTML += '<span id="permitJoin"><i class="' + BLE.permitJoinIcon + '"></i> Permit Join</span>';
 
 menu.querySelector('#list').addEventListener('click', function() { this.controller.showPage(this.service); }.bind(this));
         menu.querySelector('#add').addEventListener('click', function() { this.showDeviceEdit(); }.bind(this));
+        menu.querySelector('#map').addEventListener('click', function() { this.controller.showPage(this.service + '?map'); }.bind(this));
         menu.querySelector('#sources').addEventListener('click', function() { this.controller.showPage(this.service + '?sources'); }.bind(this));
         menu.querySelector('#permitJoin').addEventListener('click', function() { menu.querySelector('#permitJoin i').className = BLE.permitJoinIcon; this.serviceCommand({action: 'togglePermitJoin'}); }.bind(this));
 
@@ -323,10 +381,12 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
         if (list[0] == 'device')
             device = this.devices[list[1]];
 
-        this.page = list[0] == 'sources' ? 'sources' : null;
+        this.page = ['sources', 'map'].includes(list[0]) ? list[0] : null;
 
         if (this.page == 'sources')
             this.showSourceList();
+        else if (this.page == 'map')
+            this.showDeviceMap();
         else if (device)
             this.showDeviceInfo(device);
         else
@@ -358,6 +418,7 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
 
             table = this.content.querySelector('table.exposes');
             Object.keys(device.endpoints).forEach(endpointId => { device.items(endpointId).forEach(expose => { addExpose(table, device, endpointId, expose); }); });
+            this.updateSignal(device);
 
             this.content.querySelector('.export').addEventListener('click', function()
             {
@@ -443,7 +504,7 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
                         case 4: cell.innerHTML = this.parseValue(device.info, 'discovery'); cell.classList.add('center', 'mobileHidden'); break;
                         case 5: cell.innerHTML = this.parseValue(device.info, 'cloud'); cell.classList.add('center', 'mobileHidden'); break;
                         case 6: cell.innerHTML = BLEView.source(device.source) ?? empty; cell.classList.add('source', 'mobileHidden'); break;
-                        case 7: cell.innerHTML = BLEView.rssi(device.rssi) ?? empty; cell.classList.add('rssi', 'center'); break;
+                        case 7: cell.innerHTML = BLEView.rssi(BLEView.deviceRssi(device)) ?? empty; cell.classList.add('rssi', 'center'); break;
                         case 8: cell.innerHTML = empty; cell.classList.add('lastSeen', 'right'); break;
                     }
                 }
@@ -452,6 +513,62 @@ menu.querySelector('#list').addEventListener('click', function() { this.controll
             table.querySelectorAll('th.sort').forEach(cell => cell.addEventListener('click', function() { let once = cell.classList.contains('once'); sortTable(table, this.dataset.index, true, once); if (!once) localStorage.setItem('homedBLESort', this.dataset.index); }) );
             sortTable(table, localStorage.getItem('homedBLESort') ?? 0);
             addTableSearch(table, 'devices', 'device', 10, [0, 1, 6]);
+        });
+    }
+
+    // Map of the sources and the devices they hear, drawn like the ZigBee
+    // map of homed-web (its d3 force layout and .deviceMap styles). It shows
+    // visibility only, from the "links" of status/ble, not live activity.
+    showDeviceMap()
+    {
+        loadHTML('deviceMap.html', this, this.content, function()
+        {
+            let map, width, height, link, text, node;
+            let data = BLEView.mapData(this.devices, this.sources);
+            let drag = d3.drag();
+            let simulation = d3.forceSimulation();
+            let symbol = [d3.symbolStar, d3.symbolTriangle, d3.symbolCircle];
+            let stroke = {success: 'var(--color-success)', warning: 'var(--color-warning)', error: 'var(--color-error)'};
+
+            map = d3.select('.deviceMap svg');
+            width = parseInt(map.style('width'));
+            height = parseInt(map.style('height'));
+
+            link = map.selectAll('.link').data(data.links).enter().append('path').attr('class', 'link').attr('id', function(d, i) { return 'bleLink' + i; }).style('stroke', function(d) { return stroke[BLEView.rssiClass(d.rssi)] ?? null; });
+            text = map.selectAll('.text').data(data.links).enter().append('text').attr('class', 'text').attr('dy', -1);
+            text.append('textPath').style('text-anchor', 'middle').attr('startOffset', '50%').attr('href', function(d, i) { return '#bleLink' + i; }).text(function(d) { return d.rssi ?? ''; });
+
+            node = map.append('g').selectAll('g').data(data.nodes).enter().append('g');
+            node.append('path').attr('class', 'node').attr('d', d3.symbol().size(100).type(function(d) { return symbol[d.type]; })).style('opacity', function(d) { return d.type < 2 && !d.online ? 0.4 : null; });
+            node.append('text').text(function(d) { return d.name; }).attr('x', 12).attr('y', 3);
+            node.append('title').text(function(d) { return d.type == 2 ? d.device : (d.type == 0 ? 'local adapter' : 'ESPHome proxy') + (d.online ? '' : ', offline'); });
+
+            node.select('path').on('mouseenter', function(d)
+            {
+                text.attr('display', 'none').filter(i => i.source.id == d.id || i.target.id == d.id).attr('display', 'block');
+                link.attr('display', 'none').filter(i => i.source.id == d.id || i.target.id == d.id).attr('display', 'block').classed('highlight', true);
+            });
+
+            node.select('path').on('mouseleave', function() { text.attr('display', 'block'); link.attr('display', 'block').classed('highlight', false); });
+            node.select('text').on('click', function(d) { this.controller.showPage(this.service + (d.device ? '?device=' + d.device : '?sources')); }.bind(this));
+
+            drag.on('start', function(d) { if (!d3.event.active) simulation.alphaTarget(0.1).restart(); d.fx = d.x; d.fy = d.y; });
+            drag.on('drag', function(d) { d.fx = d3.event.x; d.fy = d3.event.y; });
+            drag.on('end', function(d) { if (!d3.event.active) simulation.alphaTarget(0); d.fx = null; d.fy = null; });
+
+            simulation.force('center', d3.forceCenter(width / 2, height / 2));
+            simulation.force('charge', d3.forceManyBody().strength(-2000));
+            simulation.force('radial', d3.forceRadial(function(d) { return d.type * 100; }, width / 2, height / 2).strength(1));
+            simulation.force('link', d3.forceLink().id(function(d) { return d.id; }));
+
+            simulation.nodes(data.nodes).on('tick', function()
+            {
+                link.attr('d', function(d) { return 'M ' + d.source.x + ' ' + d.source.y + ' L ' + d.target.x + ' ' + d.target.y; });
+                node.attr('transform', function(d) { return 'translate(' + d.x + ',' + d.y + ')'; });
+            });
+
+            simulation.force('link').links(data.links);
+            drag(node);
         });
     }
 

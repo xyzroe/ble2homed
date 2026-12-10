@@ -55,3 +55,29 @@ test('strings from MQTT are escaped', () => {
     assert.equal(view.source('<b>x</b>'), '&lt;b&gt;x&lt;/b&gt;');
     assert.equal(view.escape('a "b" & \'c\''), 'a &quot;b&quot; &amp; &#39;c&#39;');
 });
+
+test('device rssi comes from the rssi expose', () => {
+    assert.equal(view.deviceRssi({ endpoints: { common: { properties: { temperature: 21 } } } }), null);
+    assert.equal(view.deviceRssi({ endpoints: { common: { properties: { rssi: -77 } } } }), -77);
+    assert.equal(view.deviceRssi(undefined), null);
+});
+
+test('map nodes and links', () => {
+    const devices = {
+        a: { id: 'a', info: { name: 'Kitchen', links: { local: -60, hall: -88 } } },
+        b: { id: 'b', info: { name: 'Old' } },
+        c: { id: 'c', info: { name: 'Off', active: false, links: { local: -50 } } },
+    };
+    const sources = [{ id: 'local', type: 'local', online: true }, { id: 'hall', type: 'esphome', online: true }, { id: 'garage', type: 'esphome', online: false }];
+    const data = JSON.parse(JSON.stringify(view.mapData(devices, sources)));
+    assert.deepEqual(data.nodes.map(n => [n.id, n.type]), [
+        ['source:local', 0], ['source:hall', 1], ['source:garage', 1], ['device:a', 2], ['device:b', 2],
+    ]);
+    assert.deepEqual(data.links, [
+        { source: 'source:local', target: 'device:a', rssi: -60 },
+        { source: 'source:hall', target: 'device:a', rssi: -88 },
+    ]);
+    // A source missing from the list (older status) is still drawn.
+    const lone = JSON.parse(JSON.stringify(view.mapData({ a: { id: 'a', info: { links: { attic: -70 } } } }, undefined)));
+    assert.deepEqual(lone.nodes.map(n => [n.id, n.type, n.online]), [['device:a', 2, undefined], ['source:attic', 1, false]]);
+});
