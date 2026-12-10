@@ -2,6 +2,7 @@ package source
 
 import (
 	"hash/fnv"
+	"math"
 	"sort"
 	"sync"
 	"time"
@@ -25,6 +26,9 @@ const (
 	recentPayloads = 4
 	// forgetAfter drops the state of a device that has not been heard from.
 	forgetAfter = 10 * time.Minute
+	// linkWindow is how long a source counts as hearing a device for Links;
+	// longer than StaleAfter so sleepy sensors keep their links on the map.
+	linkWindow = 5 * time.Minute
 )
 
 // MergerConfig tunes the merging of advertisements from several sources.
@@ -153,6 +157,39 @@ func (m *Merger) Best(mac string) (id string, rssi int, ok bool) {
 		return "", 0, false
 	}
 	return d.best, d.sources[d.best].last, true
+}
+
+// Links returns the sources that heard the device within linkWindow, with
+// the averaged RSSI of each (dBm, rounded). The MAC is matched regardless of
+// case and separator. It returns nil for an unknown device.
+func (m *Merger) Links(mac string) map[string]int {
+	want := types.NormalizeMACForTopic(mac)
+	now := m.now()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d := m.devices[mac]
+	if d == nil {
+		for k, v := range m.devices {
+			if types.NormalizeMACForTopic(k) == want {
+				d = v
+				break
+			}
+		}
+	}
+	if d == nil {
+		return nil
+	}
+	links := make(map[string]int)
+	for id, s := range d.sources {
+		if now.Sub(s.at) < linkWindow {
+			links[id] = int(math.Round(s.avg))
+		}
+	}
+	if len(links) == 0 {
+		return nil
+	}
+	return links
 }
 
 func (m *Merger) observe(d *mergeDevice, id string, rssi int, now time.Time) {

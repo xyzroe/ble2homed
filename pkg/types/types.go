@@ -397,6 +397,9 @@ type BleStatusDevice struct {
 	Options     map[string]ExposeOption `json:"options,omitempty"`
 	Real        bool              `json:"real"`
 	Last        int64             `json:"last"`
+	// Links lists the sources that hear the device and the averaged RSSI
+	// each of them reports (dBm); the homed-web map draws them.
+	Links map[string]int `json:"links,omitempty"`
 }
 
 // BleStatus — информация обо всех устройствах для топика status/ble
